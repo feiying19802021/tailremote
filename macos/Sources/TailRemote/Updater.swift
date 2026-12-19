@@ -2,6 +2,12 @@ import AppKit
 import CommonCrypto
 import Foundation
 
+private final class ProgressState: @unchecked Sendable {
+    let lock = NSLock()
+    var lastReport = Date.distantPast
+    var observation: NSKeyValueObservation?
+}
+
 @MainActor
 final class AppUpdater {
     static let shared = AppUpdater()
@@ -506,12 +512,6 @@ extension AppUpdater {
         onProgress: @escaping @Sendable (Double) -> Void,
         completion: @escaping @MainActor (Result<URL, Error>) -> Void
     ) -> URLSessionDownloadTask {
-        final class ProgressState: @unchecked Sendable {
-            let lock = NSLock()
-            var lastReport = Date.distantPast
-            var observation: NSKeyValueObservation?
-        }
-
         let config = makeSessionConfiguration()
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 300

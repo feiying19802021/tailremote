@@ -125,3 +125,10 @@ $ tailremote easytier status
 - CLI `easytier on` → daemon spawn core（root TUN）→ 拿到 `10.10.10.2`，7 peers 全部 direct
 - 发现 bug 并修复：TUN 模式 `ipv4_addr` 带 `/24` 后缀 → self 归一化为裸 IP（否则 viewer 匹配/self 过滤失效）
 - 新 daemon 启动自动从 `/var/db/tailremote/easytier.json`(0600) 恢复 core ✅
+
+### GUI 安装版全链路实测（2026-12-19）
+
+- 安装 /Applications + LaunchDaemon → App 启动自动 ensureRunning → core TUN `10.10.10.2`
+- 修复：launchd 无 HOME → easytier-core 无法解析 machine-id 直接退出（daemon 注入 root 环境）；KeepAlive 退避升级为 5s→60s
+- 服务端鉴权实测：/t/<derived-token> 装 cookie、错误 token 拒、/api/device 探针通、/api/status 含 easytier 块
+- token 派生跨实现一致（Python hashlib 参考实现与 Swift CryptoKit 同值 T8Y33M）

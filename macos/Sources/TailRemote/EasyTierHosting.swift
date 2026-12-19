@@ -153,6 +153,8 @@ enum EasyTierDaemon {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var child: Process?
     nonisolated(unsafe) private static var desiredCommand: [String: Any]?
+    nonisolated(unsafe) private static var restartDelay: TimeInterval = 5
+    nonisolated(unsafe) private static var lastStart: Date = .distantPast
 
     static func autostartDesired() {
         if let (bin, args) = loadDesired() {
@@ -253,11 +255,21 @@ enum EasyTierDaemon {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: bin)
         process.arguments = args
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
+        // launchd gives daemons no HOME/PATH; easytier-core requires HOME for its
+        // machine-id state directory. Provide a minimal root environment.
+        process.environment = [
+            "HOME": "/var/root",
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+            "USER": "root", "LOGNAME": "root", "TMPDIR": "/var/tmp"
+        ]
         process.terminationHandler = { _ in
-            // KeepAlive: relaunch the desired command with backoff.
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5) {
+            // KeepAlive: relaunch the desired command with escalating backoff.
+            lock.lock()
+            let crashedFast = Date().timeIntervalSince(lastStart) < 10
+            restartDelay = crashedFast ? min(restartDelay * 2, 60) : 5
+            let delay = restartDelay
+            lock.unlock()
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) {
                 lock.lock()
                 let desired = desiredCommand
                 let stillDown = child.map { !$0.isRunning } ?? true
@@ -274,6 +286,9 @@ enum EasyTierDaemon {
             return ["ok": false, "error": "spawn failed: \(error.localizedDescription)"]
         }
         child = process
+        lock.lock()
+        lastStart = Date()
+        lock.unlock()
         if persist { persistDesiredLocked(bin: bin, args: args) }
         NSLog("TailRemote daemon: easytier-core started pid=%d args=%d", process.processIdentifier, args.count)
         return ["ok": true, "pid": process.processIdentifier]

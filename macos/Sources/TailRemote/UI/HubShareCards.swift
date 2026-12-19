@@ -406,7 +406,7 @@ final class TailscaleShareCard {
 final class EasyTierShareCard: NSObject {
     let view = NSView()
     var onToggleEnabled: ((Bool) -> Void)?
-    var onCopyLink: (() -> Void)? { get { copyButton.onClick } set { copyButton.onClick = newValue } }
+    var onSetServer: ((String, @escaping @MainActor (String?) -> Void) -> Void)?
 
     private let iconBadge = IconBadge(
         size: 40,
@@ -418,11 +418,11 @@ final class EasyTierShareCard: NSObject {
     )
     private let titleLabel = HubTheme.makeLabel("EasyTier", size: 15, weight: .semibold)
     private let subtitleLabel = HubTheme.makeLabel("", size: 12.5, color: .secondaryLabelColor)
-    private let serverKeyLabel = HubTheme.makeLabel("", size: 11, weight: .medium, color: .tertiaryLabelColor)
-    private let serverValueLabel = HubTheme.makeLabel("", size: 11, weight: .medium, monospaced: true, color: .secondaryLabelColor)
     private let enableSwitch = NSSwitch()
-    private let copyButton = ModernButton(variant: .primary, compact: false)
-    private var qrBadge = QRCodeBadge()
+    private let serverPill = HubActionControl()
+    private let serverValueLabel = HubTheme.makeLabel("", size: 12, weight: .medium, monospaced: true, color: .secondaryLabelColor)
+    private var serverField: NSTextField?
+    private var serverPopover: NSPopover?
 
     override init() {
         super.init()
@@ -430,28 +430,32 @@ final class EasyTierShareCard: NSObject {
         subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         serverValueLabel.lineBreakMode = .byTruncatingMiddle
         serverValueLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        serverKeyLabel.setContentHuggingPriority(.required, for: .horizontal)
 
         enableSwitch.controlSize = .small
         enableSwitch.translatesAutoresizingMaskIntoConstraints = false
         enableSwitch.target = self
         enableSwitch.action = #selector(switchToggled(_:))
 
+        serverPill.wantsLayer = true
+        serverPill.translatesAutoresizingMaskIntoConstraints = false
+        serverPill.isPill = true
+        serverPill.tracksHover = true
+        serverValueLabel.lineBreakMode = .byTruncatingMiddle
+        serverValueLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        serverPill.addSubview(serverValueLabel)
+        serverValueLabel.pinEdges(to: serverPill, horizontal: 9, vertical: 3)
+        serverPill.hoverLabel = serverValueLabel
+        serverPill.hoverFill = (.labelColor, 0.06, 0.11)
+        serverPill.onClick = { [weak self] in self?.toggleServerPopover() }
+
         let headerTextStack = HubTheme.makeStack([titleLabel, subtitleLabel], orientation: .vertical, alignment: .leading, spacing: 2)
         let topRow = HubTheme.makeStack([iconBadge.view, headerTextStack, HubTheme.makeSpacer(minWidth: 8), enableSwitch], orientation: .horizontal, alignment: .centerY, spacing: 12)
 
-        let serverRow = HubTheme.makeStack([serverKeyLabel, serverValueLabel], orientation: .horizontal, alignment: .leading, spacing: 6)
+        let serverRow = HubTheme.makeStack([serverPill, HubTheme.makeSpacer(minWidth: 8, priority: .init(1))], orientation: .horizontal, alignment: .centerY, spacing: 8)
 
-        copyButton.onClick = { [weak self] in self?.onCopyLink?() }
-        copyButton.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        let leftControls = HubTheme.makeStack([serverRow, copyButton], orientation: .vertical, alignment: .leading, spacing: 12)
-        leftControls.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        let bodyRow = HubTheme.makeStack([leftControls, HubTheme.makeSpacer(minWidth: 8, priority: .init(1)), qrBadge.view], orientation: .horizontal, alignment: .centerY, spacing: 14)
-
-        let expandedStack = HubTheme.makeStack(orientation: .vertical, alignment: .width, spacing: 16)
+        let expandedStack = HubTheme.makeStack(orientation: .vertical, alignment: .width, spacing: 12)
         expandedStack.addArrangedSubview(HubTheme.makeDivider(alpha: 0.45))
-        expandedStack.addArrangedSubview(bodyRow)
+        expandedStack.addArrangedSubview(serverRow)
 
         let rootStack = HubTheme.makeStack([topRow, expandedStack], orientation: .vertical, alignment: .width, spacing: 12)
         view.addSubview(rootStack)
@@ -462,11 +466,67 @@ final class EasyTierShareCard: NSObject {
         onToggleEnabled?(sender.state == .on)
     }
 
+    private func toggleServerPopover() {
+        if let popover = serverPopover, popover.isShown { closeServerPopover(); return }
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.animates = true
+        let content = NSViewController()
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 86))
+        let label = HubTheme.makeLabel("Config server", size: 11, weight: .medium, color: .secondaryLabelColor)
+        label.frame = NSRect(x: 12, y: 62, width: 296, height: 16)
+        let field = NSTextField(frame: NSRect(x: 12, y: 34, width: 296, height: 24))
+        field.stringValue = serverValueLabel.stringValue
+        field.placeholderString = ETAccess.defaultConfigServer
+        field.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        field.lineBreakMode = .byTruncatingMiddle
+        let apply = NSButton(frame: NSRect(x: 224, y: 4, width: 84, height: 24))
+        apply.title = "Save"
+        apply.bezelStyle = .rounded
+        apply.keyEquivalent = "\r"
+        apply.target = self
+        apply.action = #selector(saveServer(_:))
+        container.addSubview(label)
+        container.addSubview(field)
+        container.addSubview(apply)
+        content.view = container
+        popover.contentViewController = content
+        popover.show(relativeTo: serverPill.bounds, of: serverPill, preferredEdge: .maxY)
+        serverField = field
+        serverPopover = popover
+        popover.contentViewController?.view.window?.makeKey()
+    }
+
+    private func closeServerPopover() {
+        serverPopover?.close()
+        serverPopover = nil
+        serverField = nil
+    }
+
+    @objc private func saveServer(_ sender: NSButton) {
+        guard let field = serverField else { return }
+        let value = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        onSetServer?(value) { [weak self] error in
+            guard let self else { return }
+            if let error {
+                self.serverValueLabel.textColor = .systemOrange
+                self.serverValueLabel.toolTip = error
+            } else {
+                self.serverValueLabel.textColor = .secondaryLabelColor
+                self.serverValueLabel.toolTip = nil
+            }
+            self.closeServerPopover()
+        }
+    }
+
+    func closeEditor() { closeServerPopover() }
+
     func update(state: HubState, lang: AppLanguage) {
         enableSwitch.state = state.easytierEnabled ? .on : .off
         iconBadge.configure(symbol: "point.3.connected.trianglepath.dotted", tone: state.easytierConnected ? .accent : .muted)
-        serverKeyLabel.stringValue = lang.t("easytier.serverLabel")
         serverValueLabel.stringValue = state.easytierServer
+        serverPill.customAccessibilityLabel = lang.t("easytier.serverLabel")
+        serverPill.toolTip = state.easytierServer
 
         if state.easytierConnected, let ip = state.easytierSelfIP {
             subtitleLabel.stringValue = lang.t("easytier.connected", ["ip": ip, "peers": String(state.easytierPeerCount)])
@@ -481,13 +541,6 @@ final class EasyTierShareCard: NSObject {
             subtitleLabel.stringValue = lang.t("easytier.off")
             subtitleLabel.textColor = .secondaryLabelColor
         }
-
-        let hasShare = state.easytierShareURL != nil
-        copyButton.isHidden = !hasShare
-        if hasShare {
-            configureShareCopyButton(copyButton, copied: state.easytierCopied, lang: lang)
-        }
-        qrBadge.update(url: state.easytierShareURL)
     }
 }
 

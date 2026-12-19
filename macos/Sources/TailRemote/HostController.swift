@@ -406,11 +406,12 @@ final class HostController {
         )
     }
 
-    /// Hub toggle path: persist the hosting flag and run the daemon side effects
-    /// (start/stop easytier-core) through the App-wired callback.
-    func updateEasyTierHost(enabled: Bool, completion: @escaping @MainActor (Error?) -> Void) {
+    /// Hub toggle/config path: persist settings and run the daemon side effects
+    /// (start/stop/restart easytier-core) through the App-wired callback.
+    func updateEasyTierHost(enabled: Bool? = nil, configServer: String? = nil, completion: @escaping @MainActor (Error?) -> Void) {
         var next = easytierHost
-        next.enabled = enabled
+        if let enabled { next.enabled = enabled }
+        if let configServer, !configServer.isEmpty { next.configServer = configServer }
         do {
             try SettingsStore.saveEasyTierHost(next)
         } catch {

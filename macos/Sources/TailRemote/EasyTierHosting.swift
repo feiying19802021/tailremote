@@ -157,9 +157,22 @@ enum EasyTierDaemon {
     nonisolated(unsafe) private static var lastStart: Date = .distantPast
 
     static func autostartDesired() {
-        if let (bin, args) = loadDesired() {
-            _ = start(bin: bin, args: args, persist: false)
-        }
+        guard let (bin, args) = loadDesired() else { return }
+        // A previous daemon generation (app update, launchd kickstart) may have
+        // left its spawned core orphaned. We own that exact binary path: reap it
+        // so autostart never creates a second conflicting instance.
+        reapOrphans(matching: bin)
+        _ = start(bin: bin, args: args, persist: false)
+    }
+
+    private static func reapOrphans(matching bin: String) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+        p.arguments = ["-TERM", "-f", bin]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        try? p.run()
+        p.waitUntilExit()
     }
 
     static func serve() {
@@ -246,8 +259,15 @@ enum EasyTierDaemon {
         lock.lock()
         defer { lock.unlock() }
         if let child, child.isRunning {
-            if persist { persistDesiredLocked(bin: bin, args: args) }
-            return ["ok": true, "pid": child.processIdentifier]
+            let same = (desiredCommand?["bin"] as? String) == bin && (desiredCommand?["args"] as? [String]) == args
+            if same {
+                if persist { persistDesiredLocked(bin: bin, args: args) }
+                return ["ok": true, "pid": child.processIdentifier]
+            }
+            // Config changed (e.g. config server / hostname): restart the core.
+            desiredCommand = ["bin": bin, "args": args]
+            child.terminate()
+            self.child = nil
         }
         guard FileManager.default.isExecutableFile(atPath: bin) else {
             return ["ok": false, "error": "not executable: \(bin)"]

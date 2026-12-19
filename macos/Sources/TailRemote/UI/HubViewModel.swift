@@ -39,8 +39,6 @@ struct HubState: Equatable {
     let easytierPeerCount: Int
     let easytierServer: String
     let easytierError: String?
-    let easytierShareURL: String?
-    let easytierCopied: Bool
     let aiCopiedTarget: AICopyTarget?
     let updaterState: AppUpdater.State
     let appVersion: String
@@ -198,13 +196,6 @@ final class HubViewModel {
     var easytierError: String? {
         didSet { if easytierError != oldValue { notifyChange() } }
     }
-    var easytierShareURL: String? {
-        didSet { if easytierShareURL != oldValue { notifyChange() } }
-    }
-    var easytierCopied = false {
-        didSet { if easytierCopied != oldValue { notifyChange() } }
-    }
-    private var easytierCopyResetWork: DispatchWorkItem?
     private var easytierInFlight = false
 
     private var directInFlight = false
@@ -297,8 +288,6 @@ final class HubViewModel {
             easytierPeerCount: easytierPeerCount,
             easytierServer: easytierServer,
             easytierError: easytierError,
-            easytierShareURL: easytierShareURL,
-            easytierCopied: easytierCopied,
             aiCopiedTarget: aiCopiedTarget,
             updaterState: updater.state,
             appVersion: updater.currentVersion
@@ -349,16 +338,10 @@ final class HubViewModel {
                 easytierConnected = true
                 easytierSelfIP = selfIP
                 easytierPeerCount = easytier.peers.filter { $0.ipv4 != nil && $0.ipv4 != selfIP }.count
-                if let token = easytier.selfNode.shareToken {
-                    easytierShareURL = "http://\(selfIP):\(host.easytierHost.peerPort)/t/\(token)"
-                } else {
-                    easytierShareURL = nil
-                }
             } else {
                 easytierConnected = false
                 easytierSelfIP = nil
                 easytierPeerCount = 0
-                easytierShareURL = nil
             }
             directPort = host.directConfig.port
             directToken = host.directConfig.token
@@ -613,17 +596,16 @@ final class HubViewModel {
         }
     }
 
-    func copyEasyTierURL() {
-        guard let easytierShareURL else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(easytierShareURL, forType: .string)
-        easytierCopied = true
-        easytierCopyResetWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            self?.easytierCopied = false
+    func setEasyTierConfig(_ server: String, completion: @escaping @MainActor (String?) -> Void) {
+        guard !server.isEmpty else { completion("Config server cannot be empty."); return }
+        guard !easytierInFlight else { completion("Another EasyTier change is in flight."); return }
+        easytierInFlight = true
+        host.updateEasyTierHost(configServer: server) { [weak self] error in
+            guard let self else { completion(nil); return }
+            self.easytierInFlight = false
+            self.refreshLocal()
+            completion(error.map { $0.localizedDescription })
         }
-        easytierCopyResetWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: work)
     }
 
     func copyDirectURL() {

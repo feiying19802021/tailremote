@@ -247,7 +247,10 @@ final class HubViewController: NSViewController {
             self.model.setDirectPort(port, completion: done)
         }
         easytierCard.onToggleEnabled = { [weak self] in self?.model.setEasyTierEnabled($0) }
-        easytierCard.onCopyLink = { [weak self] in self?.model.copyEasyTierURL() }
+        easytierCard.onSetServer = { [weak self] server, done in
+            guard let self else { done(nil); return }
+            self.model.setEasyTierConfig(server, completion: done)
+        }
 
         model.onChange = { [weak self] state in self?.render(state) }
 
@@ -302,6 +305,7 @@ final class HubViewController: NSViewController {
         shareCard.isHidden = !permissionsReady
         if !permissionsReady {
             directCard.closePortPopover()
+            easytierCard.closeEditor()
             permissionsBanner.update(state: state, lang: lang)
         } else {
             let showTailscale = state.shareTab == .tailscale
@@ -311,11 +315,13 @@ final class HubViewController: NSViewController {
             directCard.view.isHidden = showTailscale || showEasyTier
             if showTailscale {
                 directCard.closePortPopover()
+                easytierCard.closeEditor()
                 tailscaleCard.update(state: state, lang: lang)
             } else if showEasyTier {
                 directCard.closePortPopover()
                 easytierCard.update(state: state, lang: lang)
             } else {
+                easytierCard.closeEditor()
                 directCard.update(state: state, lang: lang)
             }
         }

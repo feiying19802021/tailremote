@@ -12,7 +12,7 @@ final class ETAccessTests: XCTestCase {
       "hostname": "tailremote-test-mac",
       "inst_id": "e310ed4d-a724-4b7d-a25f-725b4fc54c6f",
       "listeners": ["tcp://0.0.0.0:11010", "udp://0.0.0.0:11010"],
-      "config": "hostname = \"tailremote-test-mac\"\ninstance_name = \"xadz-feiying\"\ndhcp = true\n\n[network_identity]\nnetwork_name = \"xadz-feiying\"\nnetwork_secret = \"pwd@1qaz\"\n\n[[peer]]\nuri = \"tcp://et.eweicloud.com:11010\"\n",
+      "config": "hostname = \"tailremote-test-mac\"\ninstance_name = \"pr-test-net\"\ndhcp = true\n\n[network_identity]\nnetwork_name = \"pr-test-net\"\nnetwork_secret = \"pr-test-secret\"\n\n[[peer]]\nuri = \"tcp://et.eweicloud.com:11010\"\n",
       "version": "2.6.4-8428a89d"
     }
     """
@@ -128,13 +128,13 @@ final class ETAccessTests: XCTestCase {
 
     func testShareTokenDerivation() throws {
         let node = try ETAccess.parseSelfNode(Data(nodeInfoJSON.utf8))
-        XCTAssertEqual(node.networkName, "xadz-feiying")
-        XCTAssertEqual(node.networkSecret, "pwd@1qaz")
+        XCTAssertEqual(node.networkName, "pr-test-net")
+        XCTAssertEqual(node.networkSecret, "pr-test-secret")
         let token = try XCTUnwrap(node.shareToken)
         XCTAssertEqual(token.count, DirectNetworkConfig.shortTokenLength)
         XCTAssertTrue(DirectNetworkConfig.isShortToken(token))
         // Deterministic: any node on the same network derives the same token.
-        XCTAssertEqual(token, ETAccess.deriveShareToken(networkName: "xadz-feiying", networkSecret: "pwd@1qaz"))
+        XCTAssertEqual(token, ETAccess.deriveShareToken(networkName: "pr-test-net", networkSecret: "pr-test-secret"))
     }
 
     func testLaunchArgumentsMatchDeploymentContract() {

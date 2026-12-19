@@ -131,4 +131,4 @@ $ tailremote easytier status
 - 安装 /Applications + LaunchDaemon → App 启动自动 ensureRunning → core TUN `10.10.10.2`
 - 修复：launchd 无 HOME → easytier-core 无法解析 machine-id 直接退出（daemon 注入 root 环境）；KeepAlive 退避升级为 5s→60s
 - 服务端鉴权实测：/t/<derived-token> 装 cookie、错误 token 拒、/api/device 探针通、/api/status 含 easytier 块
-- token 派生跨实现一致（Python hashlib 参考实现与 Swift CryptoKit 同值 T8Y33M）
+- token 派生跨实现一致（Python hashlib 参考实现与 Swift CryptoKit 对同一输入产出同一 token）

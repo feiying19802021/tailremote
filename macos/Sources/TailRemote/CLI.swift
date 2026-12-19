@@ -395,6 +395,17 @@ enum TailRemoteCLI {
             if action != "status" {
                 do { try SettingsStore.saveEasyTierHost(cfg) }
                 catch { return fail(error.localizedDescription) }
+                if action == "on" {
+                    switch EasyTierControl.ensureRunning(cfg, defaultHostname: Host.current().localizedName ?? "Mac") {
+                    case .success(let status):
+                        outKV("Daemon:  ", status.running ? "easytier-core started (pid \(status.pid ?? 0))" : "daemon accepted desired state")
+                    case .failure(let error):
+                        outKV("Daemon:  ", error.localizedDescription + " (starts on next `tailremote start`)")
+                    }
+                } else if action == "off" {
+                    _ = EasyTierControl.stop()
+                    outKV("Daemon:  ", "easytier-core stop requested")
+                }
             }
             let state = cfg.enabled ? "enabled" : "disabled"
             outKV("EasyTier:", state + " (server " + cfg.configServer + ", peer port " + String(cfg.peerPort) + "; applies on next `tailremote start`)")

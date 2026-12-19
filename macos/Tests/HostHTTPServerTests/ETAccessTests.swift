@@ -7,7 +7,7 @@ final class ETAccessTests: XCTestCase {
     private let nodeInfoJSON = """
     {
       "peer_id": 4013995673,
-      "ipv4_addr": "10.10.10.99",
+      "ipv4_addr": "10.10.10.99/24",
       "proxy_cidrs": [],
       "hostname": "tailremote-test-mac",
       "inst_id": "e310ed4d-a724-4b7d-a25f-725b4fc54c6f",

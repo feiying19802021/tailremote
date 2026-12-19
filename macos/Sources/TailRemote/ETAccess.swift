@@ -285,7 +285,11 @@ extension ETAccess.SelfNode {
         guard let peerID = JSONObject.int(dict, "peer_id") else {
             throw ETAccess.ETError("Unexpected easytier-cli node output.", isTransient: true)
         }
-        let ipv4 = (dict["ipv4_addr"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        // TUN mode reports "10.10.10.2/24"; peer entries report bare IPv4s —
+        // normalize self to a bare address so link/viewer matching works.
+        let ipv4 = (dict["ipv4_addr"] as? String)
+            .map { $0.split(separator: "/").first.map(String.init) ?? "" }
+            .flatMap { $0.isEmpty ? nil : $0 }
         let network = (dict["config"] as? String).map { ETAccess.parseNetworkConfig($0) }
         self.init(
             peerID: String(peerID),

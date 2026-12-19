@@ -119,3 +119,9 @@ $ tailremote easytier status
 - TUN 需要 root → 走已有 LaunchDaemon；未开 TUN 时给出 tunRequired 类错误文案
 - 无设备身份体系（单层 network secret 由 server 保管）→ 应用层 token 必须保留，7443/直连端口不可裸绑 0.0.0.0
 - MTU（默认 1380/1360 加密）与 tailrtc BWE：无需特殊处理，弱网由现有拥塞控制兜底
+
+### macOS 托管实测（2026-12-19，本机 Intel）
+
+- CLI `easytier on` → daemon spawn core（root TUN）→ 拿到 `10.10.10.2`，7 peers 全部 direct
+- 发现 bug 并修复：TUN 模式 `ipv4_addr` 带 `/24` 后缀 → self 归一化为裸 IP（否则 viewer 匹配/self 过滤失效）
+- 新 daemon 启动自动从 `/var/db/tailremote/easytier.json`(0600) 恢复 core ✅

@@ -119,6 +119,16 @@ struct ETAccess: Sendable {
         candidates.contains { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
+    static let defaultCoreCandidatePaths = [
+        "/opt/easytier/easytier-core",
+        "/usr/local/bin/easytier-core",
+        "/opt/homebrew/bin/easytier-core"
+    ]
+
+    static func resolveCoreExecutable(candidates: [String] = defaultCoreCandidatePaths) -> String? {
+        candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
     /// Synthesizes a TSAccess.Node from an EasyTier peer so existing session/attribution
     /// pipelines (viewer, networkPath, sessions payload) work unchanged.
     static func tailnetNode(for peer: Node) -> TSAccess.Node? {

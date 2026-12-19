@@ -321,6 +321,8 @@ enum PrivilegedInputDaemon {
         }
         chmod(path, 0o666)
         NSLog("TailRemote daemon: listening on %@", path)
+        EasyTierDaemon.autostartDesired()
+        EasyTierDaemon.serve()
 
         let acceptQueue = DispatchQueue(label: "com.reddawn.tailremote.daemon.accept", qos: .userInteractive)
         let clientQueue = DispatchQueue(label: "com.reddawn.tailremote.daemon.client", qos: .userInteractive, attributes: .concurrent)
@@ -352,7 +354,7 @@ enum PrivilegedInputDaemon {
     }()
 
     /// Ensures only a validly signed TailRemote process matching our designated requirement can submit HID events.
-    private static func isTrustedTailRemotePeer(_ fd: Int32) -> Bool {
+    static func isTrustedTailRemotePeer(_ fd: Int32) -> Bool {
         guard let requirement = trustedPeerRequirement else { return false }
         var token = audit_token_t()
         var len = socklen_t(MemoryLayout<audit_token_t>.size)

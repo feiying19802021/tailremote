@@ -112,6 +112,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
         }
+        host.onEasyTierHostChanged = { [weak self] config, done in
+            guard let self else { done(nil); return }
+            Task {
+                let hostingError: Error? = await Task.detached(priority: .userInitiated) {
+                    if config.enabled {
+                        let result = EasyTierControl.ensureRunning(
+                            config,
+                            defaultHostname: Host.current().localizedName ?? "Mac"
+                        )
+                        if case .failure(let error) = result { return error }
+                    } else {
+                        _ = EasyTierControl.stop()
+                    }
+                    return nil
+                }.value
+                await self.syncEasyTier()
+                done(hostingError)
+            }
+        }
         Task {
             do { try await server.run() }
             catch {
@@ -210,8 +229,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// observation only; failures are non-fatal (Tailscale/Direct paths stay usable).
     func syncEasyTier() async {
         guard ETAccess.isInstalled() else {
-            host.easytier = nil
+            if host.easytier != nil {
+                host.easytier = nil
+                await server.setEasyTierToken(nil)
+            }
             return
+        }
+        if host.easytierHost.enabled {
+            let cfg = host.easytierHost
+            await Task.detached(priority: .utility) {
+                _ = EasyTierControl.ensureRunning(cfg, defaultHostname: Host.current().localizedName ?? "Mac")
+            }.value
         }
         do {
             host.easytier = try await ETAccess.connect()

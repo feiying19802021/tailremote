@@ -7,7 +7,7 @@ enum TailRemoteCLI {
     static func shouldHandle(_ args: [String]) -> Bool {
         guard args.count >= 2 else { return false }
         switch args[1] {
-        case "start", "stop", "url", "status", "update", "display", "direct", "wake", "help", "--help", "-h":
+        case "start", "stop", "url", "status", "update", "display", "direct", "easytier", "wake", "help", "--help", "-h":
             return true
         default:
             return false
@@ -47,6 +47,8 @@ enum TailRemoteCLI {
             code = runDisplay(args: rest)
         case "direct":
             code = runDirect(args: rest)
+        case "easytier":
+            code = runEasyTier(args: rest)
         case "wake":
             code = runWake(args: rest)
         default:
@@ -74,6 +76,10 @@ enum TailRemoteCLI {
           tailremote direct on [--port N]    Enable Direct Network (LAN / VPN) listener
           tailremote direct off              Disable Direct Network listener
           tailremote direct rotate-token     Generate a new Direct Network access token
+          tailremote easytier on [--server URL] [--hostname NAME] [--port N]
+                                    Host easytier-core via the privileged daemon (config-server join)
+          tailremote easytier off            Stop hosted easytier-core
+          tailremote easytier status         Show EasyTier hosting, network and peers
           tailremote wake <peer|mac>         Send Wake-on-LAN packet to an offline peer or MAC
           tailremote --help                  Show this help message
 
@@ -341,6 +347,81 @@ enum TailRemoteCLI {
             outKV("Direct:   ", state + " (port " + String(port) + ")")
             let urls = strsVal(obj, "urls")
             if enabled, !urls.isEmpty { printSectionC("URLs:", urls) }
+            return 0
+        }
+    }
+
+    @inline(never)
+    private static func runEasyTier(args: [String]) -> Int32 {
+        guard let action = args.first else {
+            return failC("Usage: tailremote easytier on [--server URL] [--hostname NAME] [--port N] | off | status")
+        }
+        var json = "{"
+        switch action {
+        case "on":
+            var fields: [String] = ["\"enabled\":true"]
+            if let server = strFlag("--server", in: args) { fields.append("\"configServer\":\"" + server + "\"") }
+            if let hostname = strFlag("--hostname", in: args) { fields.append("\"hostname\":\"" + hostname + "\"") }
+            if let port = intFlag("--port", in: args) {
+                guard (1024...65535).contains(port), port != Int(TSAccess.localPort), port != TSAccess.remotePort else {
+                    return failC("Peer port must be between 1024 and 65535 (excluding 7443 and 17581).")
+                }
+                fields.append("\"peerPort\":" + String(port))
+            }
+            json += fields.joined(separator: ",")
+        case "off":
+            json += "\"enabled\":false"
+        case "status":
+            json = "{}"
+        default:
+            return fail("Unknown easytier subcommand: " + action)
+        }
+        json += "}"
+
+        let result = localRequest(method: "POST", path: "/api/easytier", body: Data(json.utf8), timeout: 10)
+        switch result {
+        case .notRunning:
+            var cfg = SettingsStore.loadEasyTierHost()
+            switch action {
+            case "on":
+                cfg.enabled = true
+                if let server = strFlag("--server", in: args), !server.isEmpty { cfg.configServer = server }
+                if let hostname = strFlag("--hostname", in: args) { cfg.hostname = hostname }
+                if let port = intFlag("--port", in: args) { cfg.peerPort = UInt16(port) }
+            case "off":
+                cfg.enabled = false
+            default: break
+            }
+            if action != "status" {
+                do { try SettingsStore.saveEasyTierHost(cfg) }
+                catch { return fail(error.localizedDescription) }
+            }
+            let state = cfg.enabled ? "enabled" : "disabled"
+            outKV("EasyTier:", state + " (server " + cfg.configServer + ", peer port " + String(cfg.peerPort) + "; applies on next `tailremote start`)")
+            if action == "status" {
+                if case .success(let daemonStatus) = EasyTierControl.status() {
+                    outKV("Daemon:  ", daemonStatus.running ? "core running (pid \(daemonStatus.pid ?? 0))" : "core stopped")
+                }
+                if let easytier = try? ETAccess.configure(cli: ETAccess.resolveExecutable()) {
+                    outKV("Network: ", easytier.selfNode.ipv4 ?? "-")
+                    printSectionC("Peers:", easytier.peers.compactMap { p in
+                        p.ipv4.map { p.hostname + " " + $0 + " " + (p.networkPath ?? "") }
+                    })
+                }
+            }
+            return 0
+        case .transportError(let message):
+            return fail(message)
+        case .response(let code, let data):
+            guard code == 200, let obj = parseJSON(data) else {
+                return fail(extractError(data) ?? "Could not update EasyTier hosting.")
+            }
+            let cfg = (obj["easytierHost"] as? [String: Any]).map(EasyTierHostConfig.init(dictionary:))
+            outKV("EasyTier:", (cfg?.enabled ?? false) ? "enabled" : "disabled")
+            if let cfg {
+                outKV("Server:  ", cfg.configServer)
+                outKV("Peers on:", String(cfg.peerPort))
+            }
             return 0
         }
     }
@@ -736,6 +817,12 @@ enum TailRemoteCLI {
     private static func intFlag(_ flag: UnsafePointer<CChar>, in args: [String]) -> Int? {
         guard let idx = args.firstIndex(of: String(cString: flag)), idx + 1 < args.count else { return nil }
         return Int(args[idx + 1])
+    }
+
+    @inline(never)
+    private static func strFlag(_ flag: UnsafePointer<CChar>, in args: [String]) -> String? {
+        guard let idx = args.firstIndex(of: String(cString: flag)), idx + 1 < args.count else { return nil }
+        return args[idx + 1]
     }
 
     @inline(never)

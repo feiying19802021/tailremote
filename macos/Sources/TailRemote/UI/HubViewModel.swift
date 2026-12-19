@@ -430,7 +430,7 @@ final class HubViewModel {
     private func easytierEndpoints() -> [PeerDiscovery.EasyTierEndpoint] {
         guard let easytier = host.easytier,
               let token = easytier.selfNode.shareToken, !token.isEmpty else { return [] }
-        let port = host.directConfig.port
+        let port = host.easytierHost.peerPort
         let ownIP = easytier.selfNode.ipv4
         return easytier.peers.compactMap { peer in
             guard let ipv4 = peer.ipv4, ipv4 != ownIP else { return nil }

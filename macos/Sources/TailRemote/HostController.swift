@@ -25,6 +25,8 @@ final class HostController {
     /// EasyTier virtual-network presence (observation-only; the core daemon is
     /// provisioned externally via --config-server). Signaling reuses Direct Network.
     var easytier: ETAccess?
+    var easytierHost: EasyTierHostConfig = SettingsStore.loadEasyTierHost()
+    var onEasyTierHostChanged: ((EasyTierHostConfig, @escaping @MainActor (Error?) -> Void) -> Void)?
     var networkError: String?
     var displayError: String?
     var directConfig: DirectNetworkConfig = SettingsStore.loadDirectNetwork()
@@ -282,6 +284,9 @@ final class HostController {
                 }
             ]
         }
+        if easytierHost.enabled || easytier != nil {
+            status["easytierHost"] = easytierHost.dictionary
+        }
         if !req.direct {
             let wakeable = wakeablePeersPayload(localLANs: localLANs)
             if !wakeable.isEmpty { status["wakeablePeers"] = wakeable }
@@ -398,6 +403,36 @@ final class HostController {
             codec: codec, preferredCodec: preferredCodec, hevcLevel: hevcLevel,
             maxCaptureSize: maxCaptureSize, trace: trace, switchDirection: switchDirection
         )
+    }
+
+    @inline(never)
+    private func handleEasyTierHostPost(_ req: HostRequest) async throws -> Any {
+        let body = try JSONObject.decode(req.body)
+        var next = easytierHost
+        if let enabled = JSONObject.bool(body, "enabled") { next.enabled = enabled }
+        if let server = body["configServer"] as? String, !server.isEmpty { next.configServer = server }
+        if let hostname = body["hostname"] as? String { next.hostname = hostname }
+        if let bin = body["binPath"] as? String { next.binPath = bin }
+        if let port = JSONObject.int(body, "peerPort"), port > 1023, port <= 65535, port != Int(TSAccess.remotePort) {
+            next.peerPort = UInt16(port)
+        }
+        if next == easytierHost {
+            return ["easytierHost": easytierHost.dictionary, "changed": false]
+        }
+        try SettingsStore.saveEasyTierHost(next)
+        easytierHost = next
+        if let onEasyTierHostChanged {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                onEasyTierHostChanged(next) { error in
+                    if let error { cont.resume(throwing: error) } else { cont.resume() }
+                }
+            }
+        }
+        var payload: [String: Any] = ["easytierHost": easytierHost.dictionary, "changed": true]
+        if case .success(let status) = EasyTierControl.status() {
+            payload["daemon"] = ["running": status.running, "pid": status.pid as Any, "desired": status.desired]
+        }
+        return payload
     }
 
     /// Identifies a Direct-mode viewer that reached us over the EasyTier interface,
@@ -639,6 +674,9 @@ final class HostController {
                     updateDirect(enabled: parsed.enabled, port: parsed.port, rotateToken: parsed.rotateToken) { cont.resume(with: $0) }
                 }
                 response = directStatusPayload(includeToken: true)
+            case ("POST", "/api/easytier"):
+                guard req.local else { throw PlatformError("Local access required.", status: 403) }
+                response = try await handleEasyTierHostPost(req)
             case ("POST", "/api/offer"):
                 response = try await handleOffer(req)
             case ("POST", let p) where p.hasPrefix("/api/sessions/"):

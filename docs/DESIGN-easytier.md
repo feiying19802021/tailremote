@@ -71,11 +71,47 @@ config-server 下发，TailRemote **不处理任何组网凭据**。
 
 ## 实施计划
 
-1. **P0（本分支第一步）**：`ETAccess` 封装（发现/状态/peer/Link）+ 单测解析真实 JSON
-2. **P1**：接入 `HostController`：`access` 泛化为 `AccessMode { tailnet | easytier | direct }`；
-   EasyTier 模式走 Direct 的 token 鉴权管线，监听 et 接口 IP；Hub UI peer 列表合并来源
-3. **P2**：macOS 特权 daemon 托管 `easytier-core` 生命周期（参数即上文两条），
-   设置页只暴露 `configServer`（默认 `tcp://et.eweicloud.com:8002/user`）与 `hostname`（默认设备名）
+1. **P0（已完成）**：`ETAccess` 封装（发现/状态/peer/Link）+ 解析单测
+2. **P1（已完成）**：`HostController.easytier` 接入；Direct 管线双 token 鉴权（用户 token ∷ 网络共享 token）；
+   Hub 合并 easytier peers（`et-` 前缀）；`/t/<token>` 引导 + `/api/device` 探测
+3. **P2（已完成）**：macOS 特权 daemon 托管 easytier-core；`tailremote easytier on|off|status` CLI；
+   网络共享 token 派生；Hub 发现端口走 `easytierHost.peerPort`
+
+### P2 架构：daemon 托管（macOS）
+
+```
+GUI app ──POST /api/easytier──▶ HostController.easytierHost (settings.json "easytierHost")
+   │ onEasyTierHostChanged
+   ▼
+EasyTierControl ──unix /var/run/tailremote/easytier.sock──▶ TailRemote --daemon (root)
+                                                             │ spawn + KeepAlive(5s)
+                                                             ▼
+                                            easytier-core --hostname <id> --config-server <url>
+                                            (desired 持久化: /var/db/tailremote/easytier.json, 0600)
+```
+
+- 控制 socket 复用与 input.sock 相同的代码签名互信（designated requirement）
+- daemon 重启后自动从 desired 文件恢复 core（RunAtLoad + autostartDesired）
+- `ensureRunning` 幂等；App 侧 30s 刷新顺带调用，掉线自愈
+
+### 网络共享 token（跨端可移植的纯函数）
+
+```
+token = Crockford32( SHA-256("tailremote/easytier/" + network_name + "/" + network_secret )[0:30bit] )  → 6 字符
+```
+
+- 输入来自 config-server 下发（`node info` → config 字段），网络内所有节点派生同一值
+- 与 Direct 6 位短 token 体系完全兼容（/t/、QR、归一化）
+- 只在 easytier 网络内部可达（监听虽绑 0.0.0.0，但 et 虚网 IP 不出 LAN 路由）；
+  审计注意：Direct 端口对 LAN 同样开放，共享 token 等同于把 LAN 侧也放行，需要 LAN 隔离时关闭 hosting
+
+## CLI
+
+```console
+$ tailremote easytier on [--server URL] [--hostname NAME] [--port N]
+$ tailremote easytier off
+$ tailremote easytier status
+```
 
 ## 风险与约束
 

@@ -215,9 +215,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         do {
             host.easytier = try await ETAccess.connect()
+            await server.setEasyTierToken(host.easytier?.selfNode.shareToken)
         } catch {
             if host.easytier != nil, !ETAccess.isTransientError(error) {
                 host.easytier = nil
+            }
+            if host.easytier == nil {
+                await server.setEasyTierToken(nil)
             }
             if logTailnetErrors {
                 NSLog("TailRemote EasyTier: %@", error.localizedDescription)
@@ -601,6 +605,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 rawError: error.localizedDescription,
                 status: "peer=\(fallbackTitle), tailscaleConnected=\(self.host.access != nil), networkError=\(self.host.networkError ?? "none")"
             )
+        }
+        // EasyTier peers open through the Direct bootstrap link (token in URL,
+        // cookie installed by the 302 chain); no tailnet lookup needed.
+        if id.hasPrefix("et-") {
+            guard let peer = peers.first(where: { $0.id == id }), let url = peer.url else {
+                openingPeerIDs.removeAll { $0 == id }
+                presentError(CocoaError(.fileNoSuchFile))
+                return
+            }
+            openViewerURL(url, peerName: peer.name) { [weak self] openResult in
+                guard let self else { return }
+                if openResult.opened {
+                    self.recent[id] = peer.name
+                    self.hubModel?.setPeerViewing(id: id, viewing: true)
+                }
+                self.openingPeerIDs.removeAll { $0 == id }
+            }
+            return
         }
         TSAccess.peers { [weak self] result in
             DispatchQueue.main.async {

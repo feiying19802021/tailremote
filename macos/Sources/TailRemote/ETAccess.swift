@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// EasyTier access module (counterpart of TSAccess for the Tailscale path).
@@ -82,6 +83,18 @@ struct ETAccess: Sendable {
         let hostname: String
         let ipv4: String?
         let version: String?
+        /// Network identity delivered by the config server (used to derive the
+        /// network-wide share token; nil when unavailable).
+        let networkName: String?
+        let networkSecret: String?
+
+        /// Deterministic per-network token (same value on every node of the network),
+        /// accepted by the Direct signaling path alongside the host's own token.
+        var shareToken: String? {
+            guard let name = networkName, !name.isEmpty,
+                  let secret = networkSecret, !secret.isEmpty else { return nil }
+            return ETAccess.deriveShareToken(networkName: name, networkSecret: secret)
+        }
     }
 
     struct Link: Sendable {
@@ -145,9 +158,8 @@ struct ETAccess: Sendable {
     static func configure(cli: String) throws -> ETAccess {
         let node = try SelfNode(data: run(cli, ["-o", "json", "node", "info"]))
         guard let ipv4 = node.ipv4, !ipv4.isEmpty else {
-            // "no running instances found" while the secure handshake with the config
-            // server is still in flight is transient (~5-20s after core startup).
-            throw ETError.notRunning
+            // Reachable core without a virtual IPv4 means TUN mode is off (--no-tun).
+            throw ETError.noIPv4
         }
         let peers = try peerNodes(data: run(cli, ["-o", "json", "peer"]))
         return ETAccess(addresses: [ipv4], peers: peers, selfNode: node)
@@ -180,7 +192,36 @@ struct ETAccess: Sendable {
         return Link(hostIPs: addresses, viewer: viewer)
     }
 
+    // MARK: - Share token derivation
+
+    /// Maps the first 30 bits of SHA-256(namespace/name/secret) to 6 Crockford
+    /// characters — the same alphabet/length as Direct Network short tokens, so the
+    /// /t/<token> bootstrap, QR links and normalizer work unchanged.
+    static func deriveShareToken(networkName: String, networkSecret: String) -> String {
+        let digest = SHA256.hash(data: Data("tailremote/easytier/\(networkName)/\(networkSecret)".utf8))
+        let bytes = Array(digest.prefix(4))
+        let value = UInt32(bytes[0]) << 24 | UInt32(bytes[1]) << 16 | UInt32(bytes[2]) << 8 | UInt32(bytes[3])
+        let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
+        var out = ""
+        for i in stride(from: 25, through: 0, by: -5) {
+            out.append(alphabet[Int((value >> UInt32(i)) & 31)])
+        }
+        return out
+    }
+
     // MARK: - JSON parsing
+
+    static func parseNetworkConfig(_ config: String) -> (name: String?, secret: String?) {
+        func value(_ key: String) -> String? {
+            for prefix in ["\(key) = \"", "\(key)=\""] {
+                guard let r = config.range(of: prefix) else { continue }
+                guard let end = config.range(of: "\"", range: r.upperBound..<config.endIndex) else { continue }
+                return String(config[r.upperBound..<end.lowerBound])
+            }
+            return nil
+        }
+        return (value("network_name"), value("network_secret"))
+    }
 
     static func parseSelfNode(_ data: Data) throws -> SelfNode {
         try SelfNode(data: data)
@@ -235,11 +276,14 @@ extension ETAccess.SelfNode {
             throw ETAccess.ETError("Unexpected easytier-cli node output.", isTransient: true)
         }
         let ipv4 = (dict["ipv4_addr"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let network = (dict["config"] as? String).map { ETAccess.parseNetworkConfig($0) }
         self.init(
             peerID: String(peerID),
             hostname: dict["hostname"] as? String ?? "",
             ipv4: ipv4,
-            version: dict["version"] as? String
+            version: dict["version"] as? String,
+            networkName: network?.name,
+            networkSecret: network?.secret
         )
     }
 }

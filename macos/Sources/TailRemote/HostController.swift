@@ -412,7 +412,14 @@ final class HostController {
     @inline(never)
     private func handleOffer(_ req: HostRequest) async throws -> Any {
         if req.direct {
-            guard directConfig.enabled, req.directToken == directConfig.token else {
+            let userOK = directConfig.enabled && req.directToken == directConfig.token
+            let easytierOK: Bool
+            if let shareToken = easytier?.selfNode.shareToken {
+                easytierOK = req.directToken == shareToken
+            } else {
+                easytierOK = false
+            }
+            guard userOK || easytierOK else {
                 throw PlatformError("Direct access has expired.", status: 401)
             }
         }

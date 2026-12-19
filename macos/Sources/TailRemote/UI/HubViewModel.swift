@@ -307,7 +307,7 @@ final class HubViewModel {
         background: Bool = false,
         completion: (@MainActor () -> Void)? = nil
     ) {
-        if background && host.access == nil && directEnabled {
+        if background && host.access == nil && host.easytier == nil && directEnabled {
             completion?()
             return
         }
@@ -335,7 +335,9 @@ final class HubViewModel {
                 completion?()
                 return
             }
-            guard let access = self.host.access else {
+            let access = self.host.access
+            let etEndpoints = self.easytierEndpoints()
+            guard access != nil || !etEndpoints.isEmpty else {
                 self.performBatch {
                     self.peers = []
                     self.discoveryError = self.host.networkError
@@ -343,6 +345,34 @@ final class HubViewModel {
                 self.onPeersUpdated([])
                 finish()
                 return
+            }
+            let join = PeerDiscoveryJoinState()
+            let settle: @MainActor () -> Void = {
+                guard join.tailnetDone, join.etDone, !join.fired else { return }
+                join.fired = true
+                var combined = join.tailnet
+                if !join.et.isEmpty {
+                    let seen = Set(combined.map { $0.name.lowercased() })
+                    combined.append(contentsOf: join.et.filter { !seen.contains($0.name.lowercased()) })
+                    combined = PeerDiscovery.sortedPeers(combined)
+                }
+                let merged = self.reconcileViewing(combined, since: startEpoch)
+                self.performBatch {
+                    self.discoveryError = combined.isEmpty ? join.tailnetError : nil
+                    self.peers = merged
+                }
+                self.onPeersUpdated(merged)
+                finish()
+            }
+            if !etEndpoints.isEmpty {
+                join.etDone = false
+                PeerDiscovery.discoverEasyTier(endpoints: etEndpoints) { found in
+                    DispatchQueue.main.async {
+                        join.et = found
+                        join.etDone = true
+                        settle()
+                    }
+                }
             }
             let onPartial: (@Sendable ([DesktopPeer]) -> Void)?
             if self.peers.isEmpty {
@@ -360,29 +390,30 @@ final class HubViewModel {
             } else {
                 onPartial = nil
             }
-            PeerDiscovery.discover(
-                recent: self.readRecent(),
-                nodes: access.peers,
-                onPartial: onPartial
-            ) { [weak self] result in
-                DispatchQueue.main.async {
-                    guard let self else {
-                        completion?()
-                        return
-                    }
-                    switch result {
-                    case .success(let found):
-                        let merged = self.reconcileViewing(found, since: startEpoch)
-                        self.performBatch {
-                            self.discoveryError = nil
-                            self.peers = merged
+            if let access {
+                PeerDiscovery.discover(
+                    recent: self.readRecent(),
+                    nodes: access.peers,
+                    onPartial: onPartial
+                ) { [weak self] result in
+                    DispatchQueue.main.async {
+                        guard let self else {
+                            completion?()
+                            return
                         }
-                        self.onPeersUpdated(merged)
-                    case .failure(let error):
-                        self.discoveryError = error.localizedDescription
+                        switch result {
+                        case .success(let found):
+                            join.tailnet = found
+                        case .failure(let error):
+                            join.tailnetError = error.localizedDescription
+                        }
+                        join.tailnetDone = true
+                        settle()
                     }
-                    finish()
                 }
+            } else {
+                join.tailnetDone = true
+                settle()
             }
         }
         if skipSync {
@@ -391,6 +422,27 @@ final class HubViewModel {
             onSyncTailnet {
                 afterSync()
             }
+        }
+    }
+
+    /// EasyTier peers reachable via the Direct signaling port, authenticated with
+    /// the network-wide share token derived from the config-server credentials.
+    private func easytierEndpoints() -> [PeerDiscovery.EasyTierEndpoint] {
+        guard let easytier = host.easytier,
+              let token = easytier.selfNode.shareToken, !token.isEmpty else { return [] }
+        let port = host.directConfig.port
+        let ownIP = easytier.selfNode.ipv4
+        return easytier.peers.compactMap { peer in
+            guard let ipv4 = peer.ipv4, ipv4 != ownIP else { return nil }
+            return PeerDiscovery.EasyTierEndpoint(
+                id: peer.id,
+                hostname: peer.hostname,
+                ipv4: ipv4,
+                networkPath: peer.networkPath,
+                latencyMs: peer.latencyMs.map { Int($0) },
+                port: port,
+                token: token
+            )
         }
     }
 
@@ -647,4 +699,16 @@ final class HubViewModel {
             }
         }
     }
+}
+
+/// Join state for merging Tailnet + EasyTier peer discovery (main-thread only).
+/// NOTE: declared at file scope on purpose — Swift 6.0.x crashes in IRGen when
+/// emitting metadata for classes nested inside functions.
+final class PeerDiscoveryJoinState {
+    var tailnetDone = false
+    var etDone = true
+    var tailnet: [DesktopPeer] = []
+    var et: [DesktopPeer] = []
+    var tailnetError: String?
+    var fired = false
 }

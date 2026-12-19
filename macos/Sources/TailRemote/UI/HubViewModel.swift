@@ -33,6 +33,14 @@ struct HubState: Equatable {
     let directError: String?
     let directCopied: Bool
     let shareTab: HubViewModel.ShareTab
+    let easytierEnabled: Bool
+    let easytierConnected: Bool
+    let easytierSelfIP: String?
+    let easytierPeerCount: Int
+    let easytierServer: String
+    let easytierError: String?
+    let easytierShareURL: String?
+    let easytierCopied: Bool
     let aiCopiedTarget: AICopyTarget?
     let updaterState: AppUpdater.State
     let appVersion: String
@@ -147,18 +155,57 @@ final class HubViewModel {
     var directCopied = false {
         didSet { if directCopied != oldValue { notifyChange() } }
     }
-    var shareTab: ShareTab = (UserDefaults.standard.string(forKey: "ShareTab") == "direct" ? .direct : .tailscale) {
+    var shareTab: ShareTab = {
+        switch UserDefaults.standard.string(forKey: "ShareTab") {
+        case "direct": return .direct
+        case "easytier": return .easytier
+        default: return .tailscale
+        }
+    }() {
         didSet {
+            let raw: String
+            switch shareTab {
+            case .direct: raw = "direct"
+            case .easytier: raw = "easytier"
+            case .tailscale: raw = "tailscale"
+            }
             #if !TAILREMOTE_RELEASE_APP || TAILREMOTE_UI_TEST
             if !UITestHarness.isEnabled(CommandLine.arguments) {
-                UserDefaults.standard.set(shareTab == .direct ? "direct" : "tailscale", forKey: "ShareTab")
+                UserDefaults.standard.set(raw, forKey: "ShareTab")
             }
             #else
-            UserDefaults.standard.set(shareTab == .direct ? "direct" : "tailscale", forKey: "ShareTab")
+            UserDefaults.standard.set(raw, forKey: "ShareTab")
             #endif
             if shareTab != oldValue { notifyChange() }
         }
     }
+
+    var easytierEnabled = false {
+        didSet { if easytierEnabled != oldValue { notifyChange() } }
+    }
+    var easytierConnected = false {
+        didSet { if easytierConnected != oldValue { notifyChange() } }
+    }
+    var easytierSelfIP: String? {
+        didSet { if easytierSelfIP != oldValue { notifyChange() } }
+    }
+    var easytierPeerCount = 0 {
+        didSet { if easytierPeerCount != oldValue { notifyChange() } }
+    }
+    var easytierServer = ETAccess.defaultConfigServer {
+        didSet { if easytierServer != oldValue { notifyChange() } }
+    }
+    var easytierError: String? {
+        didSet { if easytierError != oldValue { notifyChange() } }
+    }
+    var easytierShareURL: String? {
+        didSet { if easytierShareURL != oldValue { notifyChange() } }
+    }
+    var easytierCopied = false {
+        didSet { if easytierCopied != oldValue { notifyChange() } }
+    }
+    private var easytierCopyResetWork: DispatchWorkItem?
+    private var easytierInFlight = false
 
     private var directInFlight = false
     private var desiredDirectEnabled: Bool?
@@ -168,7 +215,7 @@ final class HubViewModel {
     private var aiCopyResetWork: DispatchWorkItem?
 
     enum ShareTab: Equatable {
-        case tailscale, direct
+        case tailscale, easytier, direct
     }
 
     var directShareURL: String? {
@@ -244,6 +291,14 @@ final class HubViewModel {
             directError: directError,
             directCopied: directCopied,
             shareTab: shareTab,
+            easytierEnabled: easytierEnabled,
+            easytierConnected: easytierConnected,
+            easytierSelfIP: easytierSelfIP,
+            easytierPeerCount: easytierPeerCount,
+            easytierServer: easytierServer,
+            easytierError: easytierError,
+            easytierShareURL: easytierShareURL,
+            easytierCopied: easytierCopied,
             aiCopiedTarget: aiCopiedTarget,
             updaterState: updater.state,
             appVersion: updater.currentVersion
@@ -286,6 +341,24 @@ final class HubViewModel {
             }
             if !directInFlight {
                 directEnabled = host.directConfig.enabled
+            }
+            easytierEnabled = host.easytierHost.enabled
+            easytierServer = host.easytierHost.configServer
+            easytierError = host.easytierError
+            if let easytier = host.easytier, let selfIP = easytier.selfNode.ipv4 {
+                easytierConnected = true
+                easytierSelfIP = selfIP
+                easytierPeerCount = easytier.peers.filter { $0.ipv4 != nil && $0.ipv4 != selfIP }.count
+                if let token = easytier.selfNode.shareToken {
+                    easytierShareURL = "http://\(selfIP):\(host.easytierHost.peerPort)/t/\(token)"
+                } else {
+                    easytierShareURL = nil
+                }
+            } else {
+                easytierConnected = false
+                easytierSelfIP = nil
+                easytierPeerCount = 0
+                easytierShareURL = nil
             }
             directPort = host.directConfig.port
             directToken = host.directConfig.token
@@ -523,6 +596,34 @@ final class HubViewModel {
             case .failure(let error): completion(error.localizedDescription)
             }
         }
+    }
+
+    func setEasyTierEnabled(_ enabled: Bool) {
+        easytierEnabled = enabled
+        guard !easytierInFlight else { return }
+        easytierInFlight = true
+        host.updateEasyTierHost(enabled: enabled) { [weak self] error in
+            guard let self else { return }
+            self.easytierInFlight = false
+            if let error {
+                NSLog("TailRemote EasyTier hosting: %@", error.localizedDescription)
+                self.easytierError = error.localizedDescription
+            }
+            self.refreshLocal()
+        }
+    }
+
+    func copyEasyTierURL() {
+        guard let easytierShareURL else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(easytierShareURL, forType: .string)
+        easytierCopied = true
+        easytierCopyResetWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.easytierCopied = false
+        }
+        easytierCopyResetWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: work)
     }
 
     func copyDirectURL() {

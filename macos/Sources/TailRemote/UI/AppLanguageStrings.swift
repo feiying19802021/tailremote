@@ -104,6 +104,10 @@ extension AppLanguage {
     time.minAgo
     time.hourAgo
     time.dayAgo
+    easytier.off
+    easytier.connecting
+    easytier.connected
+    easytier.serverLabel
     """
 
     private static let rawTables: [(String, String)] = [
@@ -175,6 +179,10 @@ extension AppLanguage {
         {n}m ago
         {n}h ago
         {n}d ago
+        Turn on to join the mesh network
+        Joining the EasyTier network…
+        Network IP {ip} · {peers} peers
+        Config server
         """),
         ("zh-Hans", """
         TailRemote · 仅本地
@@ -244,6 +252,10 @@ extension AppLanguage {
         {n} 分钟前
         {n} 小时前
         {n} 天前
+        开启后自动加入组网
+        正在加入 EasyTier 网络…
+        网络 IP {ip} · {peers} 个节点
+        配置服务器
         """),
         ("zh-Hant", """
         TailRemote · 僅本機
@@ -313,6 +325,10 @@ extension AppLanguage {
         {n} 分鐘前
         {n} 小時前
         {n} 天前
+        開啟後自動加入組網
+        正在加入 EasyTier 網路…
+        網路 IP {ip} · {peers} 個節點
+        設定伺服器
         """),
         ("ja", """
         TailRemote · ローカル
@@ -382,6 +398,10 @@ extension AppLanguage {
         {n}分前
         {n}時間前
         {n}日前
+        オンにするとメッシュネットワークに参加します
+        EasyTier ネットワークに参加中…
+        ネットワーク IP {ip} · 接続ノード {peers}
+        設定サーバー
         """),
         ("ko", """
         TailRemote · 로컬
@@ -451,6 +471,10 @@ extension AppLanguage {
         {n}분 전
         {n}시간 전
         {n}일 전
+        켜면 메시 네트워크에 참여합니다
+        EasyTier 네트워크 참여 중…
+        네트워크 IP {ip} · 노드 {peers}개
+        설정 서버
         """),
         ("de", """
         TailRemote · Lokal
@@ -520,6 +544,10 @@ extension AppLanguage {
         vor {n} Min.
         vor {n} Std.
         vor {n} T.
+        Einschalten, um dem Mesh-Netzwerk beizutreten
+        EasyTier-Netzwerk tritt bei…
+        Netzwerk-IP {ip} · {peers} Knoten
+        Konfigurationsserver
         """),
         ("fr", """
         TailRemote · Local
@@ -589,6 +617,10 @@ extension AppLanguage {
         il y a {n} min
         il y a {n} h
         il y a {n} j
+        Activer pour rejoindre le réseau maillé
+        Rejoignement du réseau EasyTier…
+        IP réseau {ip} · {peers} nœuds
+        Serveur de configuration
         """),
         ("es", """
         TailRemote · Local
@@ -658,6 +690,10 @@ extension AppLanguage {
         hace {n} min
         hace {n} h
         hace {n} d
+        Actívalo para unirte a la red de malla
+        Uniéndose a la red EasyTier…
+        IP de red {ip} · {peers} nodos
+        Servidor de configuración
         """),
         ("pt", """
         TailRemote · Local
@@ -727,6 +763,10 @@ extension AppLanguage {
         há {n} min
         há {n} h
         há {n} d
+        Ative para entrar na rede malha
+        Entrando na rede EasyTier…
+        IP da rede {ip} · {peers} nós
+        Servidor de configuração
         """),
     ]
 }

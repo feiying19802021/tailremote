@@ -368,15 +368,14 @@ enum TailRemoteCLI {
                 }
                 fields.append("\"peerPort\":" + String(port))
             }
-            json += fields.joined(separator: ",")
+            json += fields.joined(separator: ",") + "}"
         case "off":
-            json += "\"enabled\":false"
+            json += "\"enabled\":false}"
         case "status":
             json = "{}"
         default:
             return fail("Unknown easytier subcommand: " + action)
         }
-        json += "}"
 
         let result = localRequest(method: "POST", path: "/api/easytier", body: Data(json.utf8), timeout: 10)
         switch result {

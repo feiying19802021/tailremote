@@ -233,6 +233,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 host.easytier = nil
                 await server.setEasyTierToken(nil)
             }
+            host.easytierError = host.easytierHost.enabled
+                ? "EasyTier binaries not found (bundling disabled or install to /opt/easytier)."
+                : nil
             return
         }
         if host.easytierHost.enabled {
@@ -243,6 +246,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         do {
             host.easytier = try await ETAccess.connect()
+            host.easytierError = nil
             await server.setEasyTierToken(host.easytier?.selfNode.shareToken)
         } catch {
             if host.easytier != nil, !ETAccess.isTransientError(error) {
@@ -250,6 +254,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             if host.easytier == nil {
                 await server.setEasyTierToken(nil)
+            }
+            if host.easytierHost.enabled {
+                host.easytierError = error.localizedDescription
+            } else {
+                host.easytierError = nil
             }
             if logTailnetErrors {
                 NSLog("TailRemote EasyTier: %@", error.localizedDescription)

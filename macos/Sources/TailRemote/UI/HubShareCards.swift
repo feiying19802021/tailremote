@@ -400,6 +400,97 @@ final class TailscaleShareCard {
     }
 }
 
+// MARK: - EasyTier Share Card
+
+@MainActor
+final class EasyTierShareCard: NSObject {
+    let view = NSView()
+    var onToggleEnabled: ((Bool) -> Void)?
+    var onCopyLink: (() -> Void)? { get { copyButton.onClick } set { copyButton.onClick = newValue } }
+
+    private let iconBadge = IconBadge(
+        size: 40,
+        cornerRadius: 11,
+        symbol: "point.3.connected.trianglepath.dotted",
+        symbolSize: 18,
+        symbolWeight: .medium,
+        tone: .muted
+    )
+    private let titleLabel = HubTheme.makeLabel("EasyTier", size: 15, weight: .semibold)
+    private let subtitleLabel = HubTheme.makeLabel("", size: 12.5, color: .secondaryLabelColor)
+    private let serverKeyLabel = HubTheme.makeLabel("", size: 11, weight: .medium, color: .tertiaryLabelColor)
+    private let serverValueLabel = HubTheme.makeLabel("", size: 11, weight: .medium, monospaced: true, color: .secondaryLabelColor)
+    private let enableSwitch = NSSwitch()
+    private let copyButton = ModernButton(variant: .primary, compact: false)
+    private var qrBadge = QRCodeBadge()
+
+    override init() {
+        super.init()
+        view.translatesAutoresizingMaskIntoConstraints = false
+        subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        serverValueLabel.lineBreakMode = .byTruncatingMiddle
+        serverValueLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        serverKeyLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+        enableSwitch.controlSize = .small
+        enableSwitch.translatesAutoresizingMaskIntoConstraints = false
+        enableSwitch.target = self
+        enableSwitch.action = #selector(switchToggled(_:))
+
+        let headerTextStack = HubTheme.makeStack([titleLabel, subtitleLabel], orientation: .vertical, alignment: .leading, spacing: 2)
+        let topRow = HubTheme.makeStack([iconBadge.view, headerTextStack, HubTheme.makeSpacer(minWidth: 8), enableSwitch], orientation: .horizontal, alignment: .centerY, spacing: 12)
+
+        let serverRow = HubTheme.makeStack([serverKeyLabel, serverValueLabel], orientation: .horizontal, alignment: .leading, spacing: 6)
+
+        copyButton.onClick = { [weak self] in self?.onCopyLink?() }
+        copyButton.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let leftControls = HubTheme.makeStack([serverRow, copyButton], orientation: .vertical, alignment: .leading, spacing: 12)
+        leftControls.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        let bodyRow = HubTheme.makeStack([leftControls, HubTheme.makeSpacer(minWidth: 8, priority: .init(1)), qrBadge.view], orientation: .horizontal, alignment: .centerY, spacing: 14)
+
+        let expandedStack = HubTheme.makeStack(orientation: .vertical, alignment: .width, spacing: 16)
+        expandedStack.addArrangedSubview(HubTheme.makeDivider(alpha: 0.45))
+        expandedStack.addArrangedSubview(bodyRow)
+
+        let rootStack = HubTheme.makeStack([topRow, expandedStack], orientation: .vertical, alignment: .width, spacing: 12)
+        view.addSubview(rootStack)
+        rootStack.pinEdges(to: view)
+    }
+
+    @objc private func switchToggled(_ sender: NSSwitch) {
+        onToggleEnabled?(sender.state == .on)
+    }
+
+    func update(state: HubState, lang: AppLanguage) {
+        enableSwitch.state = state.easytierEnabled ? .on : .off
+        iconBadge.configure(symbol: "point.3.connected.trianglepath.dotted", tone: state.easytierConnected ? .accent : .muted)
+        serverKeyLabel.stringValue = lang.t("easytier.serverLabel")
+        serverValueLabel.stringValue = state.easytierServer
+
+        if state.easytierConnected, let ip = state.easytierSelfIP {
+            subtitleLabel.stringValue = lang.t("easytier.connected", ["ip": ip, "peers": String(state.easytierPeerCount)])
+            subtitleLabel.textColor = .secondaryLabelColor
+        } else if let error = state.easytierError {
+            subtitleLabel.stringValue = error
+            subtitleLabel.textColor = .systemOrange
+        } else if state.easytierEnabled {
+            subtitleLabel.stringValue = lang.t("easytier.connecting")
+            subtitleLabel.textColor = .systemOrange
+        } else {
+            subtitleLabel.stringValue = lang.t("easytier.off")
+            subtitleLabel.textColor = .secondaryLabelColor
+        }
+
+        let hasShare = state.easytierShareURL != nil
+        copyButton.isHidden = !hasShare
+        if hasShare {
+            configureShareCopyButton(copyButton, copied: state.easytierCopied, lang: lang)
+        }
+        qrBadge.update(url: state.easytierShareURL)
+    }
+}
+
 // MARK: - Direct Share Card
 
 @MainActor

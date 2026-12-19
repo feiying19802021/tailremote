@@ -286,9 +286,7 @@ enum EasyTierDaemon {
             return ["ok": false, "error": "spawn failed: \(error.localizedDescription)"]
         }
         child = process
-        lock.lock()
-        lastStart = Date()
-        lock.unlock()
+        lastStart = Date() // already inside the lock held by start()
         if persist { persistDesiredLocked(bin: bin, args: args) }
         NSLog("TailRemote daemon: easytier-core started pid=%d args=%d", process.processIdentifier, args.count)
         return ["ok": true, "pid": process.processIdentifier]

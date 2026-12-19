@@ -25,6 +25,7 @@ final class HostController {
     /// EasyTier virtual-network presence (observation-only; the core daemon is
     /// provisioned externally via --config-server). Signaling reuses Direct Network.
     var easytier: ETAccess?
+    var easytierError: String?
     var easytierHost: EasyTierHostConfig = SettingsStore.loadEasyTierHost()
     var onEasyTierHostChanged: ((EasyTierHostConfig, @escaping @MainActor (Error?) -> Void) -> Void)?
     var networkError: String?
@@ -403,6 +404,25 @@ final class HostController {
             codec: codec, preferredCodec: preferredCodec, hevcLevel: hevcLevel,
             maxCaptureSize: maxCaptureSize, trace: trace, switchDirection: switchDirection
         )
+    }
+
+    /// Hub toggle path: persist the hosting flag and run the daemon side effects
+    /// (start/stop easytier-core) through the App-wired callback.
+    func updateEasyTierHost(enabled: Bool, completion: @escaping @MainActor (Error?) -> Void) {
+        var next = easytierHost
+        next.enabled = enabled
+        do {
+            try SettingsStore.saveEasyTierHost(next)
+        } catch {
+            completion(error)
+            return
+        }
+        easytierHost = next
+        if let onEasyTierHostChanged {
+            onEasyTierHostChanged(next) { completion($0) }
+        } else {
+            completion(nil)
+        }
     }
 
     @inline(never)

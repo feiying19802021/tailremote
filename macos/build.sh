@@ -81,6 +81,13 @@ cp Packaging/com.reddawn.tailremote.daemon.plist "$app/Contents/Library/LaunchDa
 cp "$products/TailRemote" "$app/Contents/MacOS/"
 rsync -a --delete ../web/ "$app/Contents/Resources/Web/"
 
+# Bundle EasyTier binaries when fetched (scripts/fetch-easytier-macos.sh).
+rm -rf "$app/Contents/Helpers"
+if [[ -d "Packaging/easytier/$arch" ]]; then
+    mkdir -p "$app/Contents/Helpers"
+    cp "Packaging/easytier/$arch/easytier-core" "Packaging/easytier/$arch/easytier-cli" "$app/Contents/Helpers/"
+fi
+
 if [[ "$configuration" == "release" ]]; then
     # Served dynamically (180x180 PNG cached from TailRemote.icns) by Server.swift.
     rm -f "$app/Contents/Resources/Web/icon-180.png"
@@ -111,6 +118,12 @@ else
     identity=${identity:--}
 fi
 sign_flags=(--force --sign "$identity")
+# Sign embedded helpers before the bundle itself.
+if [[ -d "$app/Contents/Helpers" ]]; then
+    for helper in "$app/Contents/Helpers/"*; do
+        codesign --force --sign "$identity" "$helper"
+    done
+fi
 if [[ "${HARDENED_RUNTIME:-0}" == "1" ]]; then
     sign_flags+=(--options runtime --timestamp)
 elif [[ "$identity" == "Developer ID Application:"* ]]; then

@@ -10,3 +10,4 @@ tailrtc/.deps/
 
 .vendor/
 macos/.vendor/
+macos/Packaging/easytier/

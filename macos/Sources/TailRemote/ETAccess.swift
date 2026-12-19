@@ -104,29 +104,45 @@ struct ETAccess: Sendable {
 
     // MARK: - Executable discovery
 
-    static let defaultCandidatePaths = [
-        "/opt/easytier/easytier-cli",
-        "/usr/local/bin/easytier-cli",
-        "/opt/homebrew/bin/easytier-cli"
-    ]
+    static func bundleHelper(_ name: String) -> String? {
+        let path = Bundle.main.bundleURL
+            .appendingPathComponent("Contents/Helpers")
+            .appendingPathComponent(name).path
+        return FileManager.default.isExecutableFile(atPath: path) ? path : nil
+    }
+
+    static var defaultCandidatePaths: [String] {
+        ([bundleHelper("easytier-cli") ?? ""] + [
+            "/opt/easytier/easytier-cli",
+            "/usr/local/bin/easytier-cli",
+            "/opt/homebrew/bin/easytier-cli"
+        ]).filter { !$0.isEmpty }
+    }
+
+    static func cliCandidates(_ candidates: [String]? = nil) -> [String] {
+        candidates ?? defaultCandidatePaths
+    }
 
     static func isTransientError(_ error: Error) -> Bool {
         (error as? ETError)?.isTransient == true
     }
 
     /// Cheap presence check (no subprocess) used to gate periodic refreshes.
-    static func isInstalled(candidates: [String] = defaultCandidatePaths) -> Bool {
-        candidates.contains { FileManager.default.isExecutableFile(atPath: $0) }
+    static func isInstalled(candidates: [String]? = nil) -> Bool {
+        cliCandidates(candidates).contains { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
-    static let defaultCoreCandidatePaths = [
-        "/opt/easytier/easytier-core",
-        "/usr/local/bin/easytier-core",
-        "/opt/homebrew/bin/easytier-core"
-    ]
+    static var defaultCoreCandidatePaths: [String] {
+        ([bundleHelper("easytier-core") ?? ""] + [
+            "/opt/easytier/easytier-core",
+            "/usr/local/bin/easytier-core",
+            "/opt/homebrew/bin/easytier-core"
+        ]).filter { !$0.isEmpty }
+    }
 
-    static func resolveCoreExecutable(candidates: [String] = defaultCoreCandidatePaths) -> String? {
-        candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    static func resolveCoreExecutable(candidates: [String]? = nil) -> String? {
+        let paths = candidates ?? defaultCoreCandidatePaths
+        return paths.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
     /// Synthesizes a TSAccess.Node from an EasyTier peer so existing session/attribution
@@ -150,8 +166,8 @@ struct ETAccess: Sendable {
         return TSAccess.Node(dictionary: dict)
     }
 
-    static func resolveExecutable(candidates: [String] = defaultCandidatePaths) throws -> String {
-        for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
+    static func resolveExecutable(candidates: [String]? = nil) throws -> String {
+        for path in cliCandidates(candidates) where FileManager.default.isExecutableFile(atPath: path) {
             if (try? run(path, ["--version"])) != nil {
                 return path
             }

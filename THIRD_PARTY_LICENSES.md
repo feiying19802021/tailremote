@@ -7,6 +7,7 @@ TailRemote links against the following third-party open-source library:
 | Component | Platform | License | Source |
 |---|---|---|---|
 | **Mbed TLS** | macOS, Windows | Apache-2.0 OR GPL-2.0-or-later | https://github.com/Mbed-TLS/mbedtls |
+| **EasyTier** (optional `easytier-core`/`easytier-cli`, bundled in `Contents/Helpers/` only when fetched via `scripts/fetch-easytier-macos.sh`) | macOS | Apache-2.0 (core & CLI; the GPL-3.0 GUI is not bundled) | https://github.com/EasyTier/EasyTier |
 
 ### Optional Runtime Downloads (Not Bundled)
 

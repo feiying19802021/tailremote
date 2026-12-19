@@ -444,15 +444,14 @@ final class EasyTierShareCard: NSObject, NSTextFieldDelegate {
         serverField.action = #selector(commitServer)
         serverField.focusRingType = .default
 
-        // Subtitle slot = config server editor.
-        let headerTextStack = HubTheme.makeStack([titleLabel, serverField], orientation: .vertical, alignment: .leading, spacing: 4)
+        // Three left-aligned rows share one column: title, config-server editor
+        // (full width so long addresses stay visible), network status.
+        let headerTextStack = HubTheme.makeStack([titleLabel, serverField, statusLabel], orientation: .vertical, alignment: .width, spacing: 5)
+        headerTextStack.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let topRow = HubTheme.makeStack([iconBadge.view, headerTextStack, HubTheme.makeSpacer(minWidth: 8), enableSwitch], orientation: .horizontal, alignment: .centerY, spacing: 12)
-        serverField.widthAnchor.constraint(greaterThanOrEqualToConstant: 220).isActive = true
+        serverField.widthAnchor.constraint(greaterThanOrEqualToConstant: 260).isActive = true
 
-        // Content row = network status, only while the network is enabled.
-        let statusRow = HubTheme.makeStack([statusLabel, HubTheme.makeSpacer(minWidth: 8, priority: .init(1))], orientation: .horizontal, alignment: .centerY, spacing: 8)
-
-        let rootStack = HubTheme.makeStack([topRow, statusRow], orientation: .vertical, alignment: .leading, spacing: 12)
+        let rootStack = HubTheme.makeStack([topRow], orientation: .vertical, alignment: .width, spacing: 12)
         view.addSubview(rootStack)
         rootStack.pinEdges(to: view)
     }

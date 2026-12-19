@@ -417,7 +417,6 @@ final class EasyTierShareCard: NSObject, NSTextFieldDelegate {
         tone: .muted
     )
     private let titleLabel = HubTheme.makeLabel("EasyTier", size: 15, weight: .semibold)
-    private let serverLabel = HubTheme.makeLabel("", size: 12.5, color: .secondaryLabelColor)
     private let enableSwitch = NSSwitch()
     private let statusLabel = HubTheme.makeLabel("", size: 12.5, weight: .medium, monospaced: true, color: .secondaryLabelColor)
     private let serverField = NSTextField()
@@ -428,8 +427,6 @@ final class EasyTierShareCard: NSObject, NSTextFieldDelegate {
     override init() {
         super.init()
         view.translatesAutoresizingMaskIntoConstraints = false
-        serverLabel.lineBreakMode = .byTruncatingMiddle
-        serverLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         statusLabel.lineBreakMode = .byTruncatingMiddle
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -447,19 +444,15 @@ final class EasyTierShareCard: NSObject, NSTextFieldDelegate {
         serverField.action = #selector(commitServer)
         serverField.focusRingType = .default
 
-        let headerTextStack = HubTheme.makeStack([titleLabel, serverLabel], orientation: .vertical, alignment: .leading, spacing: 2)
+        // Subtitle slot = config server editor.
+        let headerTextStack = HubTheme.makeStack([titleLabel, serverField], orientation: .vertical, alignment: .leading, spacing: 4)
         let topRow = HubTheme.makeStack([iconBadge.view, headerTextStack, HubTheme.makeSpacer(minWidth: 8), enableSwitch], orientation: .horizontal, alignment: .centerY, spacing: 12)
-
-        let statusRow = HubTheme.makeStack([statusLabel, HubTheme.makeSpacer(minWidth: 8, priority: .init(1))], orientation: .horizontal, alignment: .centerY, spacing: 8)
-        let fieldRow = HubTheme.makeStack([serverField], orientation: .horizontal, alignment: .centerY, spacing: 8)
         serverField.widthAnchor.constraint(greaterThanOrEqualToConstant: 220).isActive = true
 
-        let expandedStack = HubTheme.makeStack(orientation: .vertical, alignment: .width, spacing: 10)
-        expandedStack.addArrangedSubview(HubTheme.makeDivider(alpha: 0.45))
-        expandedStack.addArrangedSubview(statusRow)
-        expandedStack.addArrangedSubview(fieldRow)
+        // Content row = network status, only while the network is enabled.
+        let statusRow = HubTheme.makeStack([statusLabel, HubTheme.makeSpacer(minWidth: 8, priority: .init(1))], orientation: .horizontal, alignment: .centerY, spacing: 8)
 
-        let rootStack = HubTheme.makeStack([topRow, expandedStack], orientation: .vertical, alignment: .width, spacing: 12)
+        let rootStack = HubTheme.makeStack([topRow, statusRow], orientation: .vertical, alignment: .leading, spacing: 12)
         view.addSubview(rootStack)
         rootStack.pinEdges(to: view)
     }
@@ -498,26 +491,20 @@ final class EasyTierShareCard: NSObject, NSTextFieldDelegate {
         enableSwitch.state = state.easytierEnabled ? .on : .off
         iconBadge.configure(symbol: "point.3.connected.trianglepath.dotted", tone: state.easytierConnected ? .accent : .muted)
 
-        // Subtitle = active config server (swapped per product request).
-        serverLabel.stringValue = state.easytierServer
-        serverLabel.toolTip = state.easytierServer
-
-        // Content row = network status (swapped per product request).
+        // Network status row only while the network is enabled.
+        statusLabel.isHidden = !state.easytierEnabled
         if state.easytierConnected, let ip = state.easytierSelfIP {
             statusLabel.stringValue = lang.t("easytier.connected", ["ip": ip, "peers": String(state.easytierPeerCount)])
             statusLabel.textColor = .secondaryLabelColor
-        } else if let error = state.easytierError, state.easytierEnabled {
+        } else if let error = state.easytierError {
             statusLabel.stringValue = error
             statusLabel.textColor = .systemOrange
-        } else if state.easytierEnabled {
+        } else {
             statusLabel.stringValue = lang.t("easytier.connecting")
             statusLabel.textColor = .systemOrange
-        } else {
-            statusLabel.stringValue = lang.t("easytier.off")
-            statusLabel.textColor = .secondaryLabelColor
         }
 
-        // Input = config server editor, locked while the network runs.
+        // Config server editor at the subtitle slot; locked while running.
         currentSavedServer = state.easytierServer
         let fieldEnabled = state.easytierEnabled == false
         serverField.isEnabled = fieldEnabled
@@ -526,9 +513,7 @@ final class EasyTierShareCard: NSObject, NSTextFieldDelegate {
             serverField.stringValue = state.easytierServer
         }
         serverField.placeholderString = lang.t("easytier.serverLabel")
-        if !fieldEnabled {
-            serverField.toolTip = lang.t("easytier.locked")
-        }
+        serverField.toolTip = fieldEnabled ? state.easytierServer : lang.t("easytier.locked")
     }
 
     func controlTextDidChange(_ obj: Notification) {

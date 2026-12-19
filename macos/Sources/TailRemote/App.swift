@@ -243,6 +243,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             await Task.detached(priority: .utility) {
                 _ = EasyTierControl.ensureRunning(cfg, defaultHostname: Host.current().localizedName ?? "Mac")
             }.value
+        } else {
+            // Authoritative off: the daemon may still hold a desired state from a
+            // previous generation (e.g. it autostarts after an app update). Stop it
+            // so the toggle really means "network down". Idempotent and only ever
+            // touches the daemon-managed child, never externally-run cores.
+            await Task.detached(priority: .utility) {
+                _ = EasyTierControl.stop()
+            }.value
         }
         do {
             host.easytier = try await ETAccess.connect()

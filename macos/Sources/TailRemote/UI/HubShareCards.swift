@@ -403,7 +403,7 @@ final class TailscaleShareCard {
 // MARK: - EasyTier Share Card
 
 @MainActor
-final class EasyTierShareCard: NSObject {
+final class EasyTierShareCard: NSObject, NSTextFieldDelegate {
     let view = NSView()
     var onToggleEnabled: ((Bool) -> Void)?
     var onSetServer: ((String, @escaping @MainActor (String?) -> Void) -> Void)?
@@ -417,45 +417,47 @@ final class EasyTierShareCard: NSObject {
         tone: .muted
     )
     private let titleLabel = HubTheme.makeLabel("EasyTier", size: 15, weight: .semibold)
-    private let subtitleLabel = HubTheme.makeLabel("", size: 12.5, color: .secondaryLabelColor)
+    private let serverLabel = HubTheme.makeLabel("", size: 12.5, color: .secondaryLabelColor)
     private let enableSwitch = NSSwitch()
-    private let serverPill = HubActionControl()
-    private let serverValueLabel = HubTheme.makeLabel("", size: 12, weight: .medium, monospaced: true, color: .secondaryLabelColor)
-    private var serverField: NSTextField?
-    private var serverPopover: NSPopover?
+    private let statusLabel = HubTheme.makeLabel("", size: 12.5, weight: .medium, monospaced: true, color: .secondaryLabelColor)
+    private let serverField = NSTextField()
+
+    // The server value currently being edited but not yet saved.
+    private var editingServer = false
 
     override init() {
         super.init()
         view.translatesAutoresizingMaskIntoConstraints = false
-        subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        serverValueLabel.lineBreakMode = .byTruncatingMiddle
-        serverValueLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        serverLabel.lineBreakMode = .byTruncatingMiddle
+        serverLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        statusLabel.lineBreakMode = .byTruncatingMiddle
+        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         enableSwitch.controlSize = .small
         enableSwitch.translatesAutoresizingMaskIntoConstraints = false
         enableSwitch.target = self
         enableSwitch.action = #selector(switchToggled(_:))
 
-        serverPill.wantsLayer = true
-        serverPill.translatesAutoresizingMaskIntoConstraints = false
-        serverPill.isPill = true
-        serverPill.tracksHover = true
-        serverValueLabel.lineBreakMode = .byTruncatingMiddle
-        serverValueLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        serverPill.addSubview(serverValueLabel)
-        serverValueLabel.pinEdges(to: serverPill, horizontal: 9, vertical: 3)
-        serverPill.hoverLabel = serverValueLabel
-        serverPill.hoverFill = (.labelColor, 0.06, 0.11)
-        serverPill.onClick = { [weak self] in self?.toggleServerPopover() }
+        serverField.translatesAutoresizingMaskIntoConstraints = false
+        serverField.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        serverField.placeholderString = AppLanguage.shared.t("easytier.serverLabel")
+        serverField.lineBreakMode = .byTruncatingMiddle
+        serverField.delegate = self
+        serverField.target = self
+        serverField.action = #selector(commitServer)
+        serverField.focusRingType = .default
 
-        let headerTextStack = HubTheme.makeStack([titleLabel, subtitleLabel], orientation: .vertical, alignment: .leading, spacing: 2)
+        let headerTextStack = HubTheme.makeStack([titleLabel, serverLabel], orientation: .vertical, alignment: .leading, spacing: 2)
         let topRow = HubTheme.makeStack([iconBadge.view, headerTextStack, HubTheme.makeSpacer(minWidth: 8), enableSwitch], orientation: .horizontal, alignment: .centerY, spacing: 12)
 
-        let serverRow = HubTheme.makeStack([serverPill, HubTheme.makeSpacer(minWidth: 8, priority: .init(1))], orientation: .horizontal, alignment: .centerY, spacing: 8)
+        let statusRow = HubTheme.makeStack([statusLabel, HubTheme.makeSpacer(minWidth: 8, priority: .init(1))], orientation: .horizontal, alignment: .centerY, spacing: 8)
+        let fieldRow = HubTheme.makeStack([serverField], orientation: .horizontal, alignment: .centerY, spacing: 8)
+        serverField.widthAnchor.constraint(greaterThanOrEqualToConstant: 220).isActive = true
 
-        let expandedStack = HubTheme.makeStack(orientation: .vertical, alignment: .width, spacing: 12)
+        let expandedStack = HubTheme.makeStack(orientation: .vertical, alignment: .width, spacing: 10)
         expandedStack.addArrangedSubview(HubTheme.makeDivider(alpha: 0.45))
-        expandedStack.addArrangedSubview(serverRow)
+        expandedStack.addArrangedSubview(statusRow)
+        expandedStack.addArrangedSubview(fieldRow)
 
         let rootStack = HubTheme.makeStack([topRow, expandedStack], orientation: .vertical, alignment: .width, spacing: 12)
         view.addSubview(rootStack)
@@ -466,81 +468,71 @@ final class EasyTierShareCard: NSObject {
         onToggleEnabled?(sender.state == .on)
     }
 
-    private func toggleServerPopover() {
-        if let popover = serverPopover, popover.isShown { closeServerPopover(); return }
-        let popover = NSPopover()
-        popover.behavior = .transient
-        popover.animates = true
-        let content = NSViewController()
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 86))
-        let label = HubTheme.makeLabel("Config server", size: 11, weight: .medium, color: .secondaryLabelColor)
-        label.frame = NSRect(x: 12, y: 62, width: 296, height: 16)
-        let field = NSTextField(frame: NSRect(x: 12, y: 34, width: 296, height: 24))
-        field.stringValue = serverValueLabel.stringValue
-        field.placeholderString = ETAccess.defaultConfigServer
-        field.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
-        field.lineBreakMode = .byTruncatingMiddle
-        let apply = NSButton(frame: NSRect(x: 224, y: 4, width: 84, height: 24))
-        apply.title = "Save"
-        apply.bezelStyle = .rounded
-        apply.keyEquivalent = "\r"
-        apply.target = self
-        apply.action = #selector(saveServer(_:))
-        container.addSubview(label)
-        container.addSubview(field)
-        container.addSubview(apply)
-        content.view = container
-        popover.contentViewController = content
-        popover.show(relativeTo: serverPill.bounds, of: serverPill, preferredEdge: .maxY)
-        serverField = field
-        serverPopover = popover
-        popover.contentViewController?.view.window?.makeKey()
+    @objc private func commitServer() {
+        saveServerField()
     }
 
-    private func closeServerPopover() {
-        serverPopover?.close()
-        serverPopover = nil
-        serverField = nil
+    func controlTextDidEndEditing(_ obj: Notification) {
+        saveServerField()
     }
 
-    @objc private func saveServer(_ sender: NSButton) {
-        guard let field = serverField else { return }
-        let value = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func saveServerField() {
+        let value = serverField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        editingServer = false
+        guard !value.isEmpty, value != currentSavedServer else { return }
         onSetServer?(value) { [weak self] error in
             guard let self else { return }
             if let error {
-                self.serverValueLabel.textColor = .systemOrange
-                self.serverValueLabel.toolTip = error
+                self.serverField.textColor = .secondaryLabelColor
+                self.serverField.toolTip = error
+                self.serverField.stringValue = self.currentSavedServer
             } else {
-                self.serverValueLabel.textColor = .secondaryLabelColor
-                self.serverValueLabel.toolTip = nil
+                self.serverField.toolTip = nil
             }
-            self.closeServerPopover()
         }
     }
 
-    func closeEditor() { closeServerPopover() }
+    private var currentSavedServer = ""
 
     func update(state: HubState, lang: AppLanguage) {
         enableSwitch.state = state.easytierEnabled ? .on : .off
         iconBadge.configure(symbol: "point.3.connected.trianglepath.dotted", tone: state.easytierConnected ? .accent : .muted)
-        serverValueLabel.stringValue = state.easytierServer
-        serverPill.customAccessibilityLabel = lang.t("easytier.serverLabel")
-        serverPill.toolTip = state.easytierServer
 
+        // Subtitle = active config server (swapped per product request).
+        serverLabel.stringValue = state.easytierServer
+        serverLabel.toolTip = state.easytierServer
+
+        // Content row = network status (swapped per product request).
         if state.easytierConnected, let ip = state.easytierSelfIP {
-            subtitleLabel.stringValue = lang.t("easytier.connected", ["ip": ip, "peers": String(state.easytierPeerCount)])
-            subtitleLabel.textColor = .secondaryLabelColor
-        } else if let error = state.easytierError {
-            subtitleLabel.stringValue = error
-            subtitleLabel.textColor = .systemOrange
+            statusLabel.stringValue = lang.t("easytier.connected", ["ip": ip, "peers": String(state.easytierPeerCount)])
+            statusLabel.textColor = .secondaryLabelColor
+        } else if let error = state.easytierError, state.easytierEnabled {
+            statusLabel.stringValue = error
+            statusLabel.textColor = .systemOrange
         } else if state.easytierEnabled {
-            subtitleLabel.stringValue = lang.t("easytier.connecting")
-            subtitleLabel.textColor = .systemOrange
+            statusLabel.stringValue = lang.t("easytier.connecting")
+            statusLabel.textColor = .systemOrange
         } else {
-            subtitleLabel.stringValue = lang.t("easytier.off")
-            subtitleLabel.textColor = .secondaryLabelColor
+            statusLabel.stringValue = lang.t("easytier.off")
+            statusLabel.textColor = .secondaryLabelColor
         }
+
+        // Input = config server editor, locked while the network runs.
+        currentSavedServer = state.easytierServer
+        let fieldEnabled = state.easytierEnabled == false
+        serverField.isEnabled = fieldEnabled
+        serverField.alphaValue = fieldEnabled ? 1 : 0.55
+        if !editingServer && serverField.stringValue != state.easytierServer {
+            serverField.stringValue = state.easytierServer
+        }
+        serverField.placeholderString = lang.t("easytier.serverLabel")
+        if !fieldEnabled {
+            serverField.toolTip = lang.t("easytier.locked")
+        }
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        editingServer = true
     }
 }
 

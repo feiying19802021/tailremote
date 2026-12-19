@@ -305,7 +305,6 @@ final class HubViewController: NSViewController {
         shareCard.isHidden = !permissionsReady
         if !permissionsReady {
             directCard.closePortPopover()
-            easytierCard.closeEditor()
             permissionsBanner.update(state: state, lang: lang)
         } else {
             let showTailscale = state.shareTab == .tailscale
@@ -315,13 +314,11 @@ final class HubViewController: NSViewController {
             directCard.view.isHidden = showTailscale || showEasyTier
             if showTailscale {
                 directCard.closePortPopover()
-                easytierCard.closeEditor()
                 tailscaleCard.update(state: state, lang: lang)
             } else if showEasyTier {
                 directCard.closePortPopover()
                 easytierCard.update(state: state, lang: lang)
             } else {
-                easytierCard.closeEditor()
                 directCard.update(state: state, lang: lang)
             }
         }

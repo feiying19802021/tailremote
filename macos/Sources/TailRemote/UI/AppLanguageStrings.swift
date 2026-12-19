@@ -108,6 +108,7 @@ extension AppLanguage {
     easytier.connecting
     easytier.connected
     easytier.serverLabel
+    easytier.locked
     """
 
     private static let rawTables: [(String, String)] = [
@@ -183,6 +184,7 @@ extension AppLanguage {
         Joining the EasyTier network…
         Network IP {ip} · {peers} peers
         Config server
+        Stop the network to edit the config server
         """),
         ("zh-Hans", """
         TailRemote · 仅本地
@@ -256,6 +258,7 @@ extension AppLanguage {
         正在加入 EasyTier 网络…
         网络 IP {ip} · {peers} 个节点
         配置服务器
+        网络开启期间不可修改配置服务器
         """),
         ("zh-Hant", """
         TailRemote · 僅本機
@@ -329,6 +332,7 @@ extension AppLanguage {
         正在加入 EasyTier 網路…
         網路 IP {ip} · {peers} 個節點
         設定伺服器
+        網路開啟期間不可修改設定伺服器
         """),
         ("ja", """
         TailRemote · ローカル
@@ -402,6 +406,7 @@ extension AppLanguage {
         EasyTier ネットワークに参加中…
         ネットワーク IP {ip} · 接続ノード {peers}
         設定サーバー
+        ネットワーク稼働中は設定サーバーを編集できません
         """),
         ("ko", """
         TailRemote · 로컬
@@ -475,6 +480,7 @@ extension AppLanguage {
         EasyTier 네트워크 참여 중…
         네트워크 IP {ip} · 노드 {peers}개
         설정 서버
+        네트워크가 켜진 동안 설정 서버를 편집할 수 없습니다
         """),
         ("de", """
         TailRemote · Lokal
@@ -548,6 +554,7 @@ extension AppLanguage {
         EasyTier-Netzwerk tritt bei…
         Netzwerk-IP {ip} · {peers} Knoten
         Konfigurationsserver
+        Netzwerk stoppen, um den Konfigurationsserver zu bearbeiten
         """),
         ("fr", """
         TailRemote · Local
@@ -621,6 +628,7 @@ extension AppLanguage {
         Rejoignement du réseau EasyTier…
         IP réseau {ip} · {peers} nœuds
         Serveur de configuration
+        Arrêtez le réseau pour modifier le serveur de configuration
         """),
         ("es", """
         TailRemote · Local
@@ -694,6 +702,7 @@ extension AppLanguage {
         Uniéndose a la red EasyTier…
         IP de red {ip} · {peers} nodos
         Servidor de configuración
+        Detén la red para editar el servidor de configuración
         """),
         ("pt", """
         TailRemote · Local
@@ -767,6 +776,7 @@ extension AppLanguage {
         Entrando na rede EasyTier…
         IP da rede {ip} · {peers} nós
         Servidor de configuração
+        Pare a rede para editar o servidor de configuração
         """),
     ]
 }

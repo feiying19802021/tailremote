@@ -228,6 +228,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Refreshes EasyTier presence. The easytier-core daemon is external, so this is
     /// observation only; failures are non-fatal (Tailscale/Direct paths stay usable).
     func syncEasyTier() async {
+        // Master-control semantics first: disabled => daemon must stop the core and
+        // must never reconnect to the config server (issue stop even if the local
+        // CLI is missing, e.g. bundling disabled).
+        if !host.easytierHost.enabled {
+            await Task.detached(priority: .utility) {
+                _ = EasyTierControl.stop()
+            }.value
+        }
         guard ETAccess.isInstalled() else {
             if host.easytier != nil {
                 host.easytier = nil
@@ -242,14 +250,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let cfg = host.easytierHost
             await Task.detached(priority: .utility) {
                 _ = EasyTierControl.ensureRunning(cfg, defaultHostname: Host.current().localizedName ?? "Mac")
-            }.value
-        } else {
-            // Authoritative off: the daemon may still hold a desired state from a
-            // previous generation (e.g. it autostarts after an app update). Stop it
-            // so the toggle really means "network down". Idempotent and only ever
-            // touches the daemon-managed child, never externally-run cores.
-            await Task.detached(priority: .utility) {
-                _ = EasyTierControl.stop()
             }.value
         }
         do {
@@ -279,10 +279,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         easytierRefreshTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                // The tailnet recovery loop already refreshes EasyTier while disconnected.
-                if self.host.access != nil {
-                    await self.syncEasyTier()
-                }
+                // Master-control semantics: reconcile the daemon on every tick,
+                // independent of tailnet state — disabled means the core must be
+                // stopped and must never touch the config server again.
+                await self.syncEasyTier()
                 try? await Task.sleep(for: .seconds(30))
             }
         }

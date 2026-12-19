@@ -407,7 +407,7 @@ actor HostHTTPServer {
             let matchedToken = matchedDirectToken(queryToken)
             if let matchedToken {
                 clearAuthFailures(peerIP)
-                let base = await response(to: request, local: false, direct: true, origin: origin, clientIP: peerIP, hostHeader: host, inlineStatus: true)
+                let base = await response(to: request, local: false, direct: true, origin: origin, clientIP: peerIP, hostHeader: host, inlineStatus: true, authToken: matchedToken)
                 return makeBootstrapResponse(base: base, path: request.path, token: matchedToken)
             }
             recordAuthFailure(peerIP)
@@ -422,13 +422,15 @@ actor HostHTTPServer {
         }
 
         var authenticated = false
+        var authToken: String?
         var clearStaleCookie = false
         if let cookieValue = extractDirectCookie(request) {
             if let retryAfter = rateLimitRetryAfter(peerIP) {
                 return rateLimitedResponse(retryAfter: retryAfter)
             }
-            if matchedDirectToken(cookieValue) != nil {
+            if let matched = matchedDirectToken(cookieValue) {
                 authenticated = true
+                authToken = matched
             } else {
                 recordAuthFailure(peerIP)
                 if let retryAfter = rateLimitRetryAfter(peerIP) {
@@ -443,7 +445,7 @@ actor HostHTTPServer {
             return .error("Authentication required.", status: 401, authRequired: true, extraHeaders: extra)
         }
 
-        let resp = await response(to: request, local: false, direct: true, origin: origin, clientIP: peerIP, hostHeader: host, inlineStatus: authenticated)
+        let resp = await response(to: request, local: false, direct: true, origin: origin, clientIP: peerIP, hostHeader: host, inlineStatus: authenticated, authToken: authToken)
         if clearStaleCookie {
             var respHeaders = resp.headers
             respHeaders["set-cookie"] = makeClearDirectCookie()
@@ -721,7 +723,7 @@ actor HostHTTPServer {
         return inlined.data(using: .utf8)!
     }
 
-    private func response(to request: HTTPRequest, local: Bool, direct: Bool, origin: String, clientIP: String?, hostHeader: String?, inlineStatus: Bool = true) async -> HostResponse {
+    private func response(to request: HTTPRequest, local: Bool, direct: Bool, origin: String, clientIP: String?, hostHeader: String?, inlineStatus: Bool = true, authToken: String? = nil) async -> HostResponse {
         if request.path == "/api/files/upload" && request.method == "POST" {
             guard originMatches(request.headers["origin"], expected: origin) else {
                 return .error("Open this action from TailRemote.", status: 403)
@@ -737,7 +739,7 @@ actor HostHTTPServer {
             }
             // JSON can encode each clipboard byte as a six-byte Unicode escape.
             let maxBytes = request.path == "/api/clipboard" ? (12 * 1024 * 1024 + 4096) : (512 * 1024)
-            let token = direct ? directConfig.token : nil
+            let token = direct ? authToken : nil
             do {
                 let input = HostRequest(
                     method: request.method,
@@ -773,7 +775,7 @@ actor HostHTTPServer {
                    body: Data(),
                    local: local,
                    direct: direct,
-                   directToken: direct ? directConfig.token : nil,
+                   directToken: direct ? authToken : nil,
                    clientIP: clientIP,
                    hostHeader: hostHeader
                )),

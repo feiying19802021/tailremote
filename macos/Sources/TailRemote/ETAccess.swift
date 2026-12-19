@@ -97,6 +97,36 @@ struct ETAccess: Sendable {
         "/opt/homebrew/bin/easytier-cli"
     ]
 
+    static func isTransientError(_ error: Error) -> Bool {
+        (error as? ETError)?.isTransient == true
+    }
+
+    /// Cheap presence check (no subprocess) used to gate periodic refreshes.
+    static func isInstalled(candidates: [String] = defaultCandidatePaths) -> Bool {
+        candidates.contains { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    /// Synthesizes a TSAccess.Node from an EasyTier peer so existing session/attribution
+    /// pipelines (viewer, networkPath, sessions payload) work unchanged.
+    static func tailnetNode(for peer: Node) -> TSAccess.Node? {
+        guard let ipv4 = peer.ipv4 else { return nil }
+        var dict: [String: Any] = [
+            "ID": peer.id,
+            "DNSName": peer.hostname,
+            "OS": "",
+            "Online": true,
+            "TailscaleIPs": [ipv4]
+        ]
+        switch peer.cost.lowercased() {
+        case "p2p": dict["CurAddr"] = "easytier"
+        case "relay":
+            dict["Active"] = true
+            dict["Relay"] = "easytier"
+        default: break
+        }
+        return TSAccess.Node(dictionary: dict)
+    }
+
     static func resolveExecutable(candidates: [String] = defaultCandidatePaths) throws -> String {
         for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
             if (try? run(path, ["--version"])) != nil {

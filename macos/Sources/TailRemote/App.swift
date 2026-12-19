@@ -170,6 +170,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     )
     private var wakeObserver: NSObjectProtocol?
+    private var easytierRefreshTask: Task<Void, Never>?
     private var pathMonitor: NWPathMonitor?
     private let pathMonitorQueue = DispatchQueue(label: "com.reddawn.tailremote.path-monitor", qos: .utility)
     private var lastNetworkPathStatus: NWPath.Status?
@@ -202,10 +203,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             monitor.start(queue: pathMonitorQueue)
             pathMonitor = monitor
         }
+        startEasyTierRefresh()
+    }
+
+    /// Refreshes EasyTier presence. The easytier-core daemon is external, so this is
+    /// observation only; failures are non-fatal (Tailscale/Direct paths stay usable).
+    func syncEasyTier() async {
+        guard ETAccess.isInstalled() else {
+            host.easytier = nil
+            return
+        }
+        do {
+            host.easytier = try await ETAccess.connect()
+        } catch {
+            if host.easytier != nil, !ETAccess.isTransientError(error) {
+                host.easytier = nil
+            }
+            if logTailnetErrors {
+                NSLog("TailRemote EasyTier: %@", error.localizedDescription)
+            }
+        }
+    }
+
+    private func startEasyTierRefresh() {
+        guard easytierRefreshTask == nil else { return }
+        easytierRefreshTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                // The tailnet recovery loop already refreshes EasyTier while disconnected.
+                if self.host.access != nil {
+                    await self.syncEasyTier()
+                }
+                try? await Task.sleep(for: .seconds(30))
+            }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         tailnetRecovery.stop()
+        easytierRefreshTask?.cancel()
+        easytierRefreshTask = nil
         menuDiscoveryGen &+= 1
         pathMonitor?.cancel()
         pathMonitor = nil
@@ -247,6 +284,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 NSLog("TailRemote Tailscale: %@", error.localizedDescription)
             }
         }
+        await syncEasyTier()
         mainWindow?.model.refreshLocal()
         return host.access != nil
     }

@@ -22,6 +22,9 @@ final class HostController {
     }
     private var deviceName: String { Host.current().localizedName ?? "Mac" }
     var access: TSAccess?
+    /// EasyTier virtual-network presence (observation-only; the core daemon is
+    /// provisioned externally via --config-server). Signaling reuses Direct Network.
+    var easytier: ETAccess?
     var networkError: String?
     var displayError: String?
     var directConfig: DirectNetworkConfig = SettingsStore.loadDirectNetwork()
@@ -199,7 +202,7 @@ final class HostController {
         if req.direct {
             return DirectNetwork.isLocalPeerIP(req.clientIP)
         }
-        return req.clientIP.map { access?.addresses.contains($0) == true } == true
+        return req.clientIP.map { (access?.addresses.contains($0) ?? false) || (easytier?.addresses.contains($0) ?? false) } == true
     }
 
     @inline(never)
@@ -263,6 +266,22 @@ final class HostController {
             "direct": directStatusPayload(includeToken: req.local),
             "lan": localLANs.map(\.dictionary)
         ]
+        if let easytier {
+            status["easytier"] = [
+                "self": easytier.selfNode.ipv4 as Any,
+                "hostname": easytier.selfNode.hostname,
+                "version": easytier.selfNode.version as Any,
+                "peers": easytier.peers.compactMap { peer -> [String: Any]? in
+                    guard let ipv4 = peer.ipv4 else { return nil }
+                    return [
+                        "hostname": peer.hostname,
+                        "ipv4": ipv4,
+                        "path": peer.networkPath as Any,
+                        "latencyMs": peer.latencyMs as Any
+                    ]
+                }
+            ]
+        }
         if !req.direct {
             let wakeable = wakeablePeersPayload(localLANs: localLANs)
             if !wakeable.isEmpty { status["wakeablePeers"] = wakeable }
@@ -381,6 +400,15 @@ final class HostController {
         )
     }
 
+    /// Identifies a Direct-mode viewer that reached us over the EasyTier interface,
+    /// so sessions carry attribution/path info even without a tailnet link.
+    @inline(never)
+    private func easytierViewer(for clientIP: String?) -> TSAccess.Node? {
+        guard let clientIP, let easytier,
+              let peer = easytier.peers.first(where: { $0.ipv4 == clientIP }) else { return nil }
+        return ETAccess.tailnetNode(for: peer)
+    }
+
     @inline(never)
     private func handleOffer(_ req: HostRequest) async throws -> Any {
         if req.direct {
@@ -400,7 +428,7 @@ final class HostController {
                     throw PlatformError("No active IPv4 interface available for Direct Network.", status: 500)
                 }
                 hostIPs = [hostIP]
-                viewer = nil
+                viewer = easytierViewer(for: req.clientIP)
             } else {
                 let link: TSAccess.Link
                 if let cached = try access?.cachedLink(from: req.clientIP) {

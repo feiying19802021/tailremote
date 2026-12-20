@@ -210,7 +210,7 @@ enum EasyTierDaemon {
             while true {
                 let clientFD = Darwin.accept(serverFD, nil, nil)
                 guard clientFD >= 0 else { continue }
-                guard PrivilegedInputDaemon.isTrustedTailRemotePeer(clientFD) else {
+                guard PrivilegedInputDaemon.authenticatedTailRemotePeerUID(clientFD) != nil else {
                     Darwin.close(clientFD)
                     continue
                 }

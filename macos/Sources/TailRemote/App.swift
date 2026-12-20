@@ -136,6 +136,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
         }
+        host.onEasyTierHostChanged = { [weak self] config, done in
+            guard let self else { done(nil); return }
+            Task {
+                let hostingError: Error? = await Task.detached(priority: .userInitiated) {
+                    if config.enabled {
+                        guard !config.configServer.isEmpty else {
+                            return EasyTierControl.ControlError(message: "EasyTier requires a config server URL (e.g. tcp://your-host:8002/user).")
+                        }
+                        let result = EasyTierControl.ensureRunning(
+                            config,
+                            defaultHostname: Host.current().localizedName ?? "Mac"
+                        )
+                        if case .failure(let error) = result { return error }
+                    } else {
+                        _ = EasyTierControl.stop()
+                    }
+                    return nil
+                }.value
+                await self.syncEasyTier()
+                done(hostingError)
+            }
+        }
         Task {
             do { try await server.run() }
             catch {
@@ -198,6 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     )
     private var wakeObserver: NSObjectProtocol?
+    private var easytierRefreshTask: Task<Void, Never>?
     private var pathMonitor: NWPathMonitor?
     private let pathMonitorQueue = DispatchQueue(label: "com.reddawn.tailremote.path-monitor", qos: .utility)
     private var lastNetworkPathStatus: NWPath.Status?
@@ -230,6 +253,74 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             monitor.start(queue: pathMonitorQueue)
             pathMonitor = monitor
         }
+        startEasyTierRefresh()
+    }
+
+    /// Refreshes EasyTier presence. The easytier-core daemon is external, so this is
+    /// observation only; failures are non-fatal (Tailscale/Direct paths stay usable).
+    func syncEasyTier() async {
+        // Master-control semantics first: disabled => daemon must stop the core and
+        // must never reconnect to the config server (issue stop even if the local
+        // CLI is missing, e.g. bundling disabled).
+        if !host.easytierHost.enabled {
+            await Task.detached(priority: .utility) {
+                _ = EasyTierControl.stop()
+            }.value
+        }
+        guard ETAccess.isInstalled() else {
+            if host.easytier != nil {
+                host.easytier = nil
+                await server.setEasyTierToken(nil)
+            }
+            host.easytierError = host.easytierHost.enabled
+                ? "EasyTier binaries not found (bundling disabled or install to /opt/easytier)."
+                : nil
+            return
+        }
+        if host.easytierHost.enabled {
+            let cfg = host.easytierHost
+            if cfg.configServer.isEmpty {
+                host.easytierError = "EasyTier requires a config server URL (e.g. tcp://your-host:8002/user)."
+            } else {
+                await Task.detached(priority: .utility) {
+                    _ = EasyTierControl.ensureRunning(cfg, defaultHostname: Host.current().localizedName ?? "Mac")
+                }.value
+            }
+        }
+        do {
+            host.easytier = try await ETAccess.connect()
+            host.easytierError = nil
+            await server.setEasyTierToken(host.easytier?.selfNode.shareToken)
+        } catch {
+            if host.easytier != nil, !ETAccess.isTransientError(error) {
+                host.easytier = nil
+            }
+            if host.easytier == nil {
+                await server.setEasyTierToken(nil)
+            }
+            if host.easytierHost.enabled {
+                host.easytierError = error.localizedDescription
+            } else {
+                host.easytierError = nil
+            }
+            if logTailnetErrors {
+                NSLog("TailRemote EasyTier: %@", error.localizedDescription)
+            }
+        }
+    }
+
+    private func startEasyTierRefresh() {
+        guard easytierRefreshTask == nil else { return }
+        easytierRefreshTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                // Master-control semantics: reconcile the daemon on every tick,
+                // independent of tailnet state — disabled means the core must be
+                // stopped and must never touch the config server again.
+                await self.syncEasyTier()
+                try? await Task.sleep(for: .seconds(30))
+            }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -242,6 +333,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             LocalKeyStore.remove(at: LocalKeyStore.defaultURL, matching: server.localKey)
         }
         tailnetRecovery.stop()
+        easytierRefreshTask?.cancel()
+        easytierRefreshTask = nil
         menuDiscoveryGen &+= 1
         pathMonitor?.cancel()
         pathMonitor = nil
@@ -289,6 +382,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 NSLog("TailRemote Tailscale: %@", error.localizedDescription)
             }
         }
+        await syncEasyTier()
         mainWindow?.model.refreshLocal()
         return isTailnetOnline
     }
@@ -605,6 +699,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 rawError: error.localizedDescription,
                 status: "peer=\(fallbackTitle), tailscaleConnected=\(self.host.access != nil), networkError=\(self.host.networkError ?? "none")"
             )
+        }
+        // EasyTier peers open through the Direct bootstrap link (token in URL,
+        // cookie installed by the 302 chain); no tailnet lookup needed.
+        if id.hasPrefix("et-") {
+            guard let peer = peers.first(where: { $0.id == id }), let url = peer.url else {
+                openingPeerIDs.removeAll { $0 == id }
+                presentError(CocoaError(.fileNoSuchFile))
+                return
+            }
+            openViewerURL(url, peerName: peer.name) { [weak self] openResult in
+                guard let self else { return }
+                if openResult.opened {
+                    self.recent[id] = peer.name
+                    self.hubModel?.setPeerViewing(id: id, viewing: true)
+                }
+                self.openingPeerIDs.removeAll { $0 == id }
+            }
+            return
         }
         TSAccess.peers { [weak self] result in
             DispatchQueue.main.async {

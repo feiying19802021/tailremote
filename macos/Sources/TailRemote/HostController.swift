@@ -26,6 +26,12 @@ final class HostController {
     }
     private var deviceName: String { Host.current().localizedName ?? "Mac" }
     var access: TSAccess?
+    /// EasyTier virtual-network presence (observation-only; the core daemon is
+    /// provisioned externally via --config-server). Signaling reuses Direct Network.
+    var easytier: ETAccess?
+    var easytierError: String?
+    var easytierHost: EasyTierHostConfig = SettingsStore.loadEasyTierHost()
+    var onEasyTierHostChanged: ((EasyTierHostConfig, @escaping @MainActor (Error?) -> Void) -> Void)?
     var networkError: String?
     var displayError: String?
     var directConfig: DirectNetworkConfig = SettingsStore.loadDirectNetwork()
@@ -222,7 +228,7 @@ final class HostController {
     func isSameDeviceRequest(_ req: HostRequest) -> Bool {
         if req.local { return true }
         if req.direct { return false }
-        return req.clientIP.map { access?.addresses.contains($0) == true } == true
+        return req.clientIP.map { (access?.addresses.contains($0) ?? false) || (easytier?.addresses.contains($0) ?? false) } == true
     }
 
     private static func normalizeClientIP(_ raw: String?) -> String? {
@@ -307,6 +313,25 @@ final class HostController {
             "direct": directStatusPayload(includeToken: req.local),
             "lan": localLANs.map(\.dictionary)
         ]
+        if let easytier {
+            status["easytier"] = [
+                "self": easytier.selfNode.ipv4 as Any,
+                "hostname": easytier.selfNode.hostname,
+                "version": easytier.selfNode.version as Any,
+                "peers": easytier.peers.compactMap { peer -> [String: Any]? in
+                    guard let ipv4 = peer.ipv4 else { return nil }
+                    return [
+                        "hostname": peer.hostname,
+                        "ipv4": ipv4,
+                        "path": peer.networkPath as Any,
+                        "latencyMs": peer.latencyMs as Any
+                    ]
+                }
+            ]
+        }
+        if easytierHost.enabled || easytier != nil {
+            status["easytierHost"] = easytierHost.dictionary
+        }
         if !req.direct {
             let wakeable = wakeablePeersPayload(localLANs: localLANs)
             if !wakeable.isEmpty { status["wakeablePeers"] = wakeable }
@@ -429,10 +454,83 @@ final class HostController {
         )
     }
 
+    /// Hub toggle/config path: persist settings and run the daemon side effects
+    /// (start/stop/restart easytier-core) through the App-wired callback.
+    func updateEasyTierHost(enabled: Bool? = nil, configServer: String? = nil, completion: @escaping @MainActor (Error?) -> Void) {
+        var next = easytierHost
+        if let enabled { next.enabled = enabled }
+        if let configServer, !configServer.isEmpty { next.configServer = configServer }
+        if next.enabled && next.configServer.isEmpty {
+            completion(PlatformError("EasyTier requires a config server URL (e.g. tcp://your-host:8002/user).", status: 400))
+            return
+        }
+        do {
+            try SettingsStore.saveEasyTierHost(next)
+        } catch {
+            completion(error)
+            return
+        }
+        easytierHost = next
+        if let onEasyTierHostChanged {
+            onEasyTierHostChanged(next) { completion($0) }
+        } else {
+            completion(nil)
+        }
+    }
+
+    @inline(never)
+    private func handleEasyTierHostPost(_ req: HostRequest) async throws -> Any {
+        let body = try JSONObject.decode(req.body)
+        var next = easytierHost
+        if let enabled = JSONObject.bool(body, "enabled") { next.enabled = enabled }
+        if let server = body["configServer"] as? String, !server.isEmpty { next.configServer = server }
+        if let hostname = body["hostname"] as? String { next.hostname = hostname }
+        if let bin = body["binPath"] as? String { next.binPath = bin }
+        if let port = JSONObject.int(body, "peerPort"), port > 1023, port <= 65535, port != Int(TSAccess.remotePort) {
+            next.peerPort = UInt16(port)
+        }
+        if next.enabled && next.configServer.isEmpty {
+            throw PlatformError("EasyTier requires a config server URL (e.g. tcp://your-host:8002/user).", status: 400)
+        }
+        if next == easytierHost {
+            return ["easytierHost": easytierHost.dictionary, "changed": false]
+        }
+        try SettingsStore.saveEasyTierHost(next)
+        easytierHost = next
+        if let onEasyTierHostChanged {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                onEasyTierHostChanged(next) { error in
+                    if let error { cont.resume(throwing: error) } else { cont.resume() }
+                }
+            }
+        }
+        var payload: [String: Any] = ["easytierHost": easytierHost.dictionary, "changed": true]
+        if case .success(let status) = EasyTierControl.status() {
+            payload["daemon"] = ["running": status.running, "pid": status.pid as Any, "desired": status.desired]
+        }
+        return payload
+    }
+
+    /// Identifies a Direct-mode viewer that reached us over the EasyTier interface,
+    /// so sessions carry attribution/path info even without a tailnet link.
+    @inline(never)
+    private func easytierViewer(for clientIP: String?) -> TSAccess.Node? {
+        guard let clientIP, let easytier,
+              let peer = easytier.peers.first(where: { $0.ipv4 == clientIP }) else { return nil }
+        return ETAccess.tailnetNode(for: peer)
+    }
+
     @inline(never)
     private func handleOffer(_ req: HostRequest) async throws -> Any {
         if req.direct {
-            guard directConfig.enabled, req.directToken == directConfig.token else {
+            let userOK = directConfig.enabled && req.directToken == directConfig.token
+            let easytierOK: Bool
+            if let shareToken = easytier?.selfNode.shareToken {
+                easytierOK = req.directToken == shareToken
+            } else {
+                easytierOK = false
+            }
+            guard userOK || easytierOK else {
                 throw PlatformError("Direct access has expired.", status: 401)
             }
         }
@@ -448,7 +546,7 @@ final class HostController {
                     throw PlatformError("No active IPv4 interface available for Direct Network.", status: 500)
                 }
                 hostIPs = [hostIP]
-                viewer = nil
+                viewer = easytierViewer(for: req.clientIP)
             } else {
                 let link: TSAccess.Link
                 if let cached = try access?.cachedLink(from: req.clientIP) {
@@ -698,6 +796,9 @@ final class HostController {
                     updateDirect(enabled: parsed.enabled, port: parsed.port, rotateToken: parsed.rotateToken) { cont.resume(with: $0) }
                 }
                 response = directStatusPayload(includeToken: true)
+            case ("POST", "/api/easytier"):
+                guard req.local else { throw PlatformError("Local access required.", status: 403) }
+                response = try await handleEasyTierHostPost(req)
             case ("POST", "/api/offer"):
                 response = try await handleOffer(req)
             case ("POST", let p) where p.hasPrefix("/api/sessions/"):

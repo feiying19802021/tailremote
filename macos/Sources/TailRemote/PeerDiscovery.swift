@@ -92,7 +92,75 @@ enum PeerDiscovery {
         }.resume()
     }
 
-    private static func sortedPeers(_ peers: [DesktopPeer]) -> [DesktopPeer] {
+    // MARK: - EasyTier peers (Direct signaling over the easytier interface)
+
+    struct EasyTierEndpoint: Sendable {
+        let id: String
+        let hostname: String
+        let ipv4: String
+        let networkPath: String?
+        let latencyMs: Int?
+        let port: UInt16
+        let token: String
+    }
+
+    static func discoverEasyTier(
+        endpoints: [EasyTierEndpoint],
+        completion: @escaping @Sendable ([DesktopPeer]) -> Void
+    ) {
+        DispatchQueue.global(qos: .utility).async {
+            completion(sortedPeers(endpoints.compactMap { probeEasyTier(endpoint: $0) }))
+        }
+    }
+
+    @inline(never)
+    private static func probeEasyTier(endpoint: EasyTierEndpoint) -> DesktopPeer? {
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = [:]
+        let session = URLSession(configuration: config)
+        let base = "http://\(endpoint.ipv4):\(endpoint.port)"
+        guard let bootstrapURL = URL(string: "\(base)/t/\(endpoint.token)"),
+              let deviceURL = URL(string: "\(base)/api/device") else { return nil }
+
+        // Bootstrap: the /t/<token> 302 chain installs the HttpOnly session cookie
+        // in this ephemeral jar; wrong tokens install nothing and /api/device 401s.
+        var sem = DispatchSemaphore(value: 0)
+        var bootstrapStatus = -1
+        session.dataTask(with: bootstrapURL) { _, response, _ in
+            bootstrapStatus = (response as? HTTPURLResponse)?.statusCode ?? -1
+            sem.signal()
+        }.resume()
+        guard sem.wait(timeout: .now() + 3) == .success, bootstrapStatus == 200 else { return nil }
+
+        sem = DispatchSemaphore(value: 0)
+        var deviceData: Data?
+        var deviceStatus = -1
+        let request = URLRequest(url: deviceURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 1.5)
+        session.dataTask(with: request) { data, response, _ in
+            deviceData = data
+            deviceStatus = (response as? HTTPURLResponse)?.statusCode ?? -1
+            sem.signal()
+        }.resume()
+        guard sem.wait(timeout: .now() + 3) == .success, deviceStatus == 200,
+              let data = deviceData,
+              let dict = try? JSONObject.decode(data),
+              dict["service"] as? String == "tailremote" else { return nil }
+
+        return DesktopPeer(
+            id: "et-" + endpoint.id,
+            name: dict["name"] as? String ?? endpoint.hostname,
+            available: true,
+            latencyMs: endpoint.latencyMs,
+            networkPath: endpoint.networkPath,
+            viewing: JSONObject.bool(dict, "viewing") ?? false,
+            deviceType: dict["deviceType"] as? String,
+            url: URL(string: "\(base)/t/\(endpoint.token)"),
+            lan: [],
+            lastSeen: Date()
+        )
+    }
+
+    static func sortedPeers(_ peers: [DesktopPeer]) -> [DesktopPeer] {
         peers.insertionSorted {
             if $0.available != $1.available { return $0.available }
             return $0.name.localizedStandardCompare($1.name) == .orderedAscending

@@ -1,0 +1,147 @@
+Start testing: Dec 20 10:35 CST
+----------------------------------------------------------
+1/9 Testing: test_sdp
+1/9 Test: test_sdp
+Command: "/Users/tanhongfei/Desktop/IDE/tailremote/build-tailrtc/test_sdp"
+Directory: /Users/tanhongfei/Desktop/IDE/tailremote/build-tailrtc
+"test_sdp" start time: Dec 20 10:35 CST
+Output:
+----------------------------------------------------------
+test_sdp: PASS
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"test_sdp" end time: Dec 20 10:35 CST
+"test_sdp" time elapsed: 00:00:00
+----------------------------------------------------------
+
+2/9 Testing: test_stun
+2/9 Test: test_stun
+Command: "/Users/tanhongfei/Desktop/IDE/tailremote/build-tailrtc/test_stun"
+Directory: /Users/tanhongfei/Desktop/IDE/tailremote/build-tailrtc
+"test_stun" start time: Dec 20 10:35 CST
+Output:
+----------------------------------------------------------
+test_stun: PASS
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"test_stun" end time: Dec 20 10:35 CST
+"test_stun" time elapsed: 00:00:00
+----------------------------------------------------------
+
+3/9 Testing: test_rtp_packetizer
+3/9 Test: test_rtp_packetizer
+Command: "/Users/tanhongfei/Desktop/IDE/tailremote/build-tailrtc/test_rtp_packetizer"
+Directory: /Users/tanhongfei/Desktop/IDE/tailremote/build-tailrtc
+"test_rtp_packetizer" start time: Dec 20 10:35 CST
+Output:
+----------------------------------------------------------
+test_rtp_packetizer: PASS
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"test_rtp_packetizer" end time: Dec 20 10:35 CST
+"test_rtp_packetizer" time elapsed: 00:00:00
+----------------------------------------------------------
+
+4/9 Testing: test_dtls_srtp
+4/9 Test: test_dtls_srtp
+Command: "/Users/tanhongfei/Desktop/IDE/tailremote/build-tailrtc/test_dtls_srtp"
+Directory: /Users/tanhongfei/Desktop/IDE/tailremote/build-tailrtc
+"test_dtls_srtp" start time: Dec 20 10:35 CST
+Output:
+----------------------------------------------------------
+test_dtls_srtp: PASS
+<end of output>
+Test time =   0.43 sec
+----------------------------------------------------------
+Test Passed.
+"test_dtls_srtp" end time: Dec 20 10:35 CST
+"test_dtls_srtp" time elapsed: 00:00:00
+----------------------------------------------------------
+
+5/9 Testing: test_bwe
+5/9 Test: test_bwe
+Command: "/Users/tanhongfei/Desktop/IDE/tailremote/build-tailrtc/test_bwe"
+Directory: /Users/tanhongfei/Desktop/IDE/tailremote/build-tailrtc
+"test_bwe" start time: Dec 20 10:35 CST
+Output:
+----------------------------------------------------------
+test_bwe: PASS
+<end of output>
+Test time =   0.02 sec
+----------------------------------------------------------
+Test Passed.
+"test_bwe" end time: Dec 20 10:35 CST
+"test_bwe" time elapsed: 00:00:00
+----------------------------------------------------------
+
+6/9 Testing: test_bwe_chaos
+6/9 Test: test_bwe_chaos
+Command: "/Users/tanhongfei/Desktop/IDE/tailremote/build-tailrtc/test_bwe_chaos"
+Directory: /Users/tanhongfei/Desktop/IDE/tailremote/build-tailrtc
+"test_bwe_chaos" start time: Dec 20 10:35 CST
+Output:
+----------------------------------------------------------
+test_bwe_chaos: 200/200 PASS (150.0 sim-min across 30/60/120 fps in 1130.3 ms)
+<end of output>
+Test time =   1.16 sec
+----------------------------------------------------------
+Test Passed.
+"test_bwe_chaos" end time: Dec 20 10:35 CST
+"test_bwe_chaos" time elapsed: 00:00:01
+----------------------------------------------------------
+
+7/9 Testing: test_sctp
+7/9 Test: test_sctp
+Command: "/Users/tanhongfei/Desktop/IDE/tailremote/build-tailrtc/test_sctp"
+Directory: /Users/tanhongfei/Desktop/IDE/tailremote/build-tailrtc
+"test_sctp" start time: Dec 20 10:35 CST
+Output:
+----------------------------------------------------------
+test_sctp: PASS
+<end of output>
+Test time =   0.11 sec
+----------------------------------------------------------
+Test Passed.
+"test_sctp" end time: Dec 20 10:35 CST
+"test_sctp" time elapsed: 00:00:00
+----------------------------------------------------------
+
+8/9 Testing: test_session
+8/9 Test: test_session
+Command: "/Users/tanhongfei/Desktop/IDE/tailremote/build-tailrtc/test_session"
+Directory: /Users/tanhongfei/Desktop/IDE/tailremote/build-tailrtc
+"test_session" start time: Dec 20 10:35 CST
+Output:
+----------------------------------------------------------
+test_session: PASS
+<end of output>
+Test time =   0.50 sec
+----------------------------------------------------------
+Test Passed.
+"test_session" end time: Dec 20 10:35 CST
+"test_session" time elapsed: 00:00:00
+----------------------------------------------------------
+
+9/9 Testing: test_session_dualstack
+9/9 Test: test_session_dualstack
+Command: "/Users/tanhongfei/Desktop/IDE/tailremote/build-tailrtc/test_session_dualstack"
+Directory: /Users/tanhongfei/Desktop/IDE/tailremote/build-tailrtc
+"test_session_dualstack" start time: Dec 20 10:35 CST
+Output:
+----------------------------------------------------------
+test_session_dualstack: PASS
+<end of output>
+Test time =   2.09 sec
+----------------------------------------------------------
+Test Passed.
+"test_session_dualstack" end time: Dec 20 10:35 CST
+"test_session_dualstack" time elapsed: 00:00:02
+----------------------------------------------------------
+
+End testing: Dec 20 10:35 CST

@@ -400,6 +400,126 @@ final class TailscaleShareCard {
     }
 }
 
+// MARK: - EasyTier Share Card
+
+@MainActor
+final class EasyTierShareCard: NSObject, NSTextFieldDelegate {
+    let view = NSView()
+    var onToggleEnabled: ((Bool) -> Void)?
+    var onSetServer: ((String, @escaping @MainActor (String?) -> Void) -> Void)?
+
+    private let iconBadge = IconBadge(
+        size: 40,
+        cornerRadius: 11,
+        symbol: "point.3.connected.trianglepath.dotted",
+        symbolSize: 18,
+        symbolWeight: .medium,
+        tone: .muted
+    )
+    private let titleLabel = HubTheme.makeLabel("EasyTier", size: 15, weight: .semibold)
+    private let enableSwitch = NSSwitch()
+    private let statusLabel = HubTheme.makeLabel("", size: 12.5, weight: .medium, monospaced: true, color: .secondaryLabelColor)
+    private let serverField = NSTextField()
+
+    // The server value currently being edited but not yet saved.
+    private var editingServer = false
+
+    override init() {
+        super.init()
+        view.translatesAutoresizingMaskIntoConstraints = false
+        statusLabel.lineBreakMode = .byTruncatingMiddle
+        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        enableSwitch.controlSize = .small
+        enableSwitch.translatesAutoresizingMaskIntoConstraints = false
+        enableSwitch.target = self
+        enableSwitch.action = #selector(switchToggled(_:))
+
+        serverField.translatesAutoresizingMaskIntoConstraints = false
+        serverField.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        serverField.placeholderString = "tcp://<your-host>:8002/<user>"
+        serverField.lineBreakMode = .byTruncatingMiddle
+        serverField.delegate = self
+        serverField.target = self
+        serverField.action = #selector(commitServer)
+        serverField.focusRingType = .default
+
+        // Three left-aligned rows share one column: title, config-server editor
+        // (full width so long addresses stay visible), network status.
+        let headerTextStack = HubTheme.makeStack([titleLabel, serverField, statusLabel], orientation: .vertical, alignment: .width, spacing: 5)
+        headerTextStack.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let topRow = HubTheme.makeStack([iconBadge.view, headerTextStack, HubTheme.makeSpacer(minWidth: 8), enableSwitch], orientation: .horizontal, alignment: .centerY, spacing: 12)
+        serverField.widthAnchor.constraint(greaterThanOrEqualToConstant: 260).isActive = true
+
+        let rootStack = HubTheme.makeStack([topRow], orientation: .vertical, alignment: .width, spacing: 12)
+        view.addSubview(rootStack)
+        rootStack.pinEdges(to: view)
+    }
+
+    @objc private func switchToggled(_ sender: NSSwitch) {
+        onToggleEnabled?(sender.state == .on)
+    }
+
+    @objc private func commitServer() {
+        saveServerField()
+    }
+
+    func controlTextDidEndEditing(_ obj: Notification) {
+        saveServerField()
+    }
+
+    private func saveServerField() {
+        let value = serverField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        editingServer = false
+        guard !value.isEmpty, value != currentSavedServer else { return }
+        onSetServer?(value) { [weak self] error in
+            guard let self else { return }
+            if let error {
+                self.serverField.textColor = .secondaryLabelColor
+                self.serverField.toolTip = error
+                self.serverField.stringValue = self.currentSavedServer
+            } else {
+                self.serverField.toolTip = nil
+            }
+        }
+    }
+
+    private var currentSavedServer = ""
+
+    func update(state: HubState, lang: AppLanguage) {
+        enableSwitch.state = state.easytierEnabled ? .on : .off
+        iconBadge.configure(symbol: "point.3.connected.trianglepath.dotted", tone: state.easytierConnected ? .accent : .muted)
+
+        // Network status row only while the network is enabled.
+        statusLabel.isHidden = !state.easytierEnabled
+        if state.easytierConnected, let ip = state.easytierSelfIP {
+            statusLabel.stringValue = lang.t("easytier.connected", ["ip": ip, "peers": String(state.easytierPeerCount)])
+            statusLabel.textColor = .secondaryLabelColor
+        } else if let error = state.easytierError {
+            statusLabel.stringValue = error
+            statusLabel.textColor = .systemOrange
+        } else {
+            statusLabel.stringValue = lang.t("easytier.connecting")
+            statusLabel.textColor = .systemOrange
+        }
+
+        // Config server editor at the subtitle slot; locked while running.
+        currentSavedServer = state.easytierServer
+        let fieldEnabled = state.easytierEnabled == false
+        serverField.isEnabled = fieldEnabled
+        serverField.alphaValue = fieldEnabled ? 1 : 0.55
+        if !editingServer && serverField.stringValue != state.easytierServer {
+            serverField.stringValue = state.easytierServer
+        }
+        serverField.placeholderString = "tcp://<your-host>:8002/<user>"
+        serverField.toolTip = fieldEnabled ? state.easytierServer : lang.t("easytier.locked")
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        editingServer = true
+    }
+}
+
 // MARK: - Direct Share Card
 
 @MainActor

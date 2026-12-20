@@ -18,6 +18,8 @@ final class HubViewController: NSViewController {
     var tailscaleTabBtn: ShareTabButton!
     var directTabBtn: ShareTabButton!
     let statusPill = ThemedView(pill: true)
+
+    var easytierTabBtn: ShareTabButton!
     private let statusDot = HubTheme.makeDot(size: 7, color: .systemGreen)
     let statusLabel = HubTheme.makeLabel("", size: 12, weight: .semibold)
 
@@ -31,6 +33,7 @@ final class HubViewController: NSViewController {
     var permissionsBanner: PermissionsBanner!
     let shareCard = HubTheme.makeCard(cornerRadius: 14, hasShadow: true)
     let tailscaleCard = TailscaleShareCard()
+    let easytierCard = EasyTierShareCard()
     let directCard = DirectShareCard()
 
     // Devices section
@@ -100,10 +103,11 @@ final class HubViewController: NSViewController {
         rootView.addSubview(titlebarContainer)
 
         tailscaleTabBtn = ShareTabButton(title: "Tailscale") { [weak self] in self?.model.shareTab = .tailscale }
+        easytierTabBtn = ShareTabButton(title: "EasyTier") { [weak self] in self?.model.shareTab = .easytier }
         directTabBtn = ShareTabButton(title: "LAN / VPN") { [weak self] in self?.model.shareTab = .direct }
         titlebarTabsContainer.layer?.cornerRadius = 8
         titlebarTabsContainer.layer?.cornerCurve = .continuous
-        let tabsStack = HubTheme.makeStack([tailscaleTabBtn.control, directTabBtn.control], orientation: .horizontal, alignment: .centerY, spacing: 2)
+        let tabsStack = HubTheme.makeStack([tailscaleTabBtn.control, easytierTabBtn.control, directTabBtn.control], orientation: .horizontal, alignment: .centerY, spacing: 2)
         titlebarTabsContainer.addSubview(tabsStack)
         tabsStack.pinEdges(to: titlebarTabsContainer, inset: 2)
 
@@ -151,7 +155,7 @@ final class HubViewController: NSViewController {
 
         // Share section
         permissionsBanner = PermissionsBanner { [weak self] kind in self?.model.requestPermission(kind) }
-        let shareCardContent = HubTheme.makeStack([tailscaleCard.view, directCard.view], orientation: .vertical, alignment: .width, spacing: 0)
+        let shareCardContent = HubTheme.makeStack([tailscaleCard.view, easytierCard.view, directCard.view], orientation: .vertical, alignment: .width, spacing: 0)
         shareCard.addSubview(shareCardContent)
         shareCardContent.pinEdges(to: shareCard, inset: 16)
 
@@ -243,6 +247,11 @@ final class HubViewController: NSViewController {
             guard let self else { done(nil); return }
             self.model.setDirectPort(port, completion: done)
         }
+        easytierCard.onToggleEnabled = { [weak self] in self?.model.setEasyTierEnabled($0) }
+        easytierCard.onSetServer = { [weak self] server, done in
+            guard let self else { done(nil); return }
+            self.model.setEasyTierConfig(server, completion: done)
+        }
 
         model.onChange = { [weak self] state in self?.render(state) }
 
@@ -271,11 +280,13 @@ final class HubViewController: NSViewController {
         // Titlebar tabs & right controls
         let tsActive = state.remoteURL != nil && state.networkError == nil
         let dnActive = state.directEnabled && state.directError == nil
+        let etActive = state.easytierConnected
         tailscaleTabBtn.update(selected: state.shareTab == .tailscale, active: tsActive)
+        easytierTabBtn.update(selected: state.shareTab == .easytier, active: etActive)
         directTabBtn.update(selected: state.shareTab == .direct, active: dnActive)
         titlebarTabsContainer.isHidden = !permissionsReady
 
-        let online = tsActive || dnActive
+        let online = tsActive || dnActive || etActive
         let ready = online && permissionsReady
         statusLabel.stringValue = !online
             ? lang.t("status.offline")
@@ -298,11 +309,16 @@ final class HubViewController: NSViewController {
             permissionsBanner.update(state: state, lang: lang)
         } else {
             let showTailscale = state.shareTab == .tailscale
+            let showEasyTier = state.shareTab == .easytier
             tailscaleCard.view.isHidden = !showTailscale
-            directCard.view.isHidden = showTailscale
+            easytierCard.view.isHidden = !showEasyTier
+            directCard.view.isHidden = showTailscale || showEasyTier
             if showTailscale {
                 directCard.closePortPopover()
                 tailscaleCard.update(state: state, lang: lang)
+            } else if showEasyTier {
+                directCard.closePortPopover()
+                easytierCard.update(state: state, lang: lang)
             } else {
                 directCard.update(state: state, lang: lang)
             }

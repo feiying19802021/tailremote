@@ -1,0 +1,41 @@
+file(REMOVE_RECURSE
+  "CMakeFiles/tailrtc.dir/src/apple_alt.c.o"
+  "CMakeFiles/tailrtc.dir/src/apple_alt.c.o.d"
+  "CMakeFiles/tailrtc.dir/src/bwe.c.o"
+  "CMakeFiles/tailrtc.dir/src/bwe.c.o.d"
+  "CMakeFiles/tailrtc.dir/src/dtls.c.o"
+  "CMakeFiles/tailrtc.dir/src/dtls.c.o.d"
+  "CMakeFiles/tailrtc.dir/src/ice_stun.c.o"
+  "CMakeFiles/tailrtc.dir/src/ice_stun.c.o.d"
+  "CMakeFiles/tailrtc.dir/src/rtp_rtcp.c.o"
+  "CMakeFiles/tailrtc.dir/src/rtp_rtcp.c.o.d"
+  "CMakeFiles/tailrtc.dir/src/sctp.c.o"
+  "CMakeFiles/tailrtc.dir/src/sctp.c.o.d"
+  "CMakeFiles/tailrtc.dir/src/sctp_data.c.o"
+  "CMakeFiles/tailrtc.dir/src/sctp_data.c.o.d"
+  "CMakeFiles/tailrtc.dir/src/sdp.c.o"
+  "CMakeFiles/tailrtc.dir/src/sdp.c.o.d"
+  "CMakeFiles/tailrtc.dir/src/sdp_answer.c.o"
+  "CMakeFiles/tailrtc.dir/src/sdp_answer.c.o.d"
+  "CMakeFiles/tailrtc.dir/src/slab.c.o"
+  "CMakeFiles/tailrtc.dir/src/slab.c.o.d"
+  "CMakeFiles/tailrtc.dir/src/srtp_wrap.c.o"
+  "CMakeFiles/tailrtc.dir/src/srtp_wrap.c.o.d"
+  "CMakeFiles/tailrtc.dir/src/tailrtc.c.o"
+  "CMakeFiles/tailrtc.dir/src/tailrtc.c.o.d"
+  "CMakeFiles/tailrtc.dir/src/tailrtc_crypto.c.o"
+  "CMakeFiles/tailrtc.dir/src/tailrtc_crypto.c.o.d"
+  "CMakeFiles/tailrtc.dir/src/tailrtc_media.c.o"
+  "CMakeFiles/tailrtc.dir/src/tailrtc_media.c.o.d"
+  "CMakeFiles/tailrtc.dir/src/tailrtc_send.c.o"
+  "CMakeFiles/tailrtc.dir/src/tailrtc_send.c.o.d"
+  "CMakeFiles/tailrtc.dir/src/tailrtc_transport.c.o"
+  "CMakeFiles/tailrtc.dir/src/tailrtc_transport.c.o.d"
+  "libtailrtc.a"
+  "libtailrtc.pdb"
+)
+
+# Per-language clean rules from dependency scanning.
+foreach(lang C)
+  include(CMakeFiles/tailrtc.dir/cmake_clean_${lang}.cmake OPTIONAL)
+endforeach()

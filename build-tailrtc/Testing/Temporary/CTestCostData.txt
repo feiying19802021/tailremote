@@ -1,0 +1,10 @@
+test_sdp 1 0.00716488
+test_stun 1 0.00689722
+test_rtp_packetizer 1 0.00996841
+test_dtls_srtp 1 0.432476
+test_bwe 1 0.0217231
+test_bwe_chaos 1 1.15918
+test_sctp 1 0.109061
+test_session 1 0.499481
+test_session_dualstack 1 2.09299
+---

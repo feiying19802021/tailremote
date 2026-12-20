@@ -1,0 +1,12 @@
+/Users/tanhongfei/Desktop/IDE/tailremote/tailrtc/build-test/CMakeFiles/tailrtc.dir
+/Users/tanhongfei/Desktop/IDE/tailremote/tailrtc/build-test/CMakeFiles/test_sdp.dir
+/Users/tanhongfei/Desktop/IDE/tailremote/tailrtc/build-test/CMakeFiles/test_stun.dir
+/Users/tanhongfei/Desktop/IDE/tailremote/tailrtc/build-test/CMakeFiles/test_rtp_packetizer.dir
+/Users/tanhongfei/Desktop/IDE/tailremote/tailrtc/build-test/CMakeFiles/test_dtls_srtp.dir
+/Users/tanhongfei/Desktop/IDE/tailremote/tailrtc/build-test/CMakeFiles/test_bwe.dir
+/Users/tanhongfei/Desktop/IDE/tailremote/tailrtc/build-test/CMakeFiles/test_bwe_chaos.dir
+/Users/tanhongfei/Desktop/IDE/tailremote/tailrtc/build-test/CMakeFiles/test_sctp.dir
+/Users/tanhongfei/Desktop/IDE/tailremote/tailrtc/build-test/CMakeFiles/test_session.dir
+/Users/tanhongfei/Desktop/IDE/tailremote/tailrtc/build-test/CMakeFiles/test.dir
+/Users/tanhongfei/Desktop/IDE/tailremote/tailrtc/build-test/CMakeFiles/edit_cache.dir
+/Users/tanhongfei/Desktop/IDE/tailremote/tailrtc/build-test/CMakeFiles/rebuild_cache.dir

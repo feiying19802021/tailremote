@@ -97,6 +97,11 @@ actor HostHTTPServer {
     private var directTask: Task<Void, Never>?
     private var directConfig = DirectNetworkConfig()
     private var directGeneration: UInt64 = 0
+    /// Network-wide EasyTier token (derived from config-server credentials). While the
+    /// Direct Network listener is enabled, it is accepted as a second credential on the
+    /// same port. It never starts or keeps the listener alive by itself: the user-facing
+    /// Direct toggle is the master switch for LAN *and* VPN streaming.
+    private var easytierToken: String?
     private var authFailures: [String: [Date]] = [:]
 
     private let webRoot: URL
@@ -181,6 +186,10 @@ actor HostHTTPServer {
 
     func markRemoteUnavailable() {
         remoteAvailable = false
+    }
+
+    func setEasyTierToken(_ token: String?) async {
+        easytierToken = token
     }
     func waitUntilListening() async throws { try await listener.waitUntilListening() }
 
@@ -288,6 +297,19 @@ actor HostHTTPServer {
         task?.cancel()
     }
 
+    /// Returns the token a candidate matched (user Direct token and/or EasyTier
+    /// network token), or nil. Both comparisons are constant-time.
+    private func matchedDirectToken(_ candidate: String) -> String? {
+        if directConfig.enabled, !directConfig.token.isEmpty,
+           DirectNetworkConfig.tokenMatches(candidate, expected: directConfig.token) {
+            return directConfig.token
+        }
+        if let easytierToken, DirectNetworkConfig.tokenMatches(candidate, expected: easytierToken) {
+            return easytierToken
+        }
+        return nil
+    }
+
     // MARK: - Loopback & Tailscale Serve Handler
 
     private func httpResponse(to request: HTTPRequest) async -> HostResponse {
@@ -352,8 +374,8 @@ actor HostHTTPServer {
                 if let retryAfter = rateLimitRetryAfter(peerIP) {
                     return rateLimitedResponse(retryAfter: retryAfter)
                 }
-                let matchedToken = directConfig.token
-                if DirectNetworkConfig.tokenMatches(pathToken, expected: matchedToken) {
+                let matchedToken = matchedDirectToken(pathToken)
+                if let matchedToken {
                     clearAuthFailures(peerIP)
                     return HostResponse(
                         status: 302,
@@ -386,10 +408,10 @@ actor HostHTTPServer {
             if let retryAfter = rateLimitRetryAfter(peerIP) {
                 return rateLimitedResponse(retryAfter: retryAfter)
             }
-            let matchedToken = directConfig.token
-            if DirectNetworkConfig.tokenMatches(queryToken, expected: matchedToken) {
+            let matchedToken = matchedDirectToken(queryToken)
+            if let matchedToken {
                 clearAuthFailures(peerIP)
-                let base = await response(to: request, local: false, direct: true, origin: origin, clientIP: peerIP, hostHeader: host, inlineStatus: true)
+                let base = await response(to: request, local: false, direct: true, origin: origin, clientIP: peerIP, hostHeader: host, inlineStatus: true, authToken: matchedToken)
                 return makeBootstrapResponse(base: base, path: request.path, token: matchedToken)
             }
             recordAuthFailure(peerIP)
@@ -404,13 +426,15 @@ actor HostHTTPServer {
         }
 
         var authenticated = false
+        var authToken: String?
         var clearStaleCookie = false
         if let cookieValue = extractDirectCookie(request) {
             if let retryAfter = rateLimitRetryAfter(peerIP) {
                 return rateLimitedResponse(retryAfter: retryAfter)
             }
-            if !directConfig.token.isEmpty && DirectNetworkConfig.constantTimeEqual(cookieValue, directConfig.token) {
+            if let matched = matchedDirectToken(cookieValue) {
                 authenticated = true
+                authToken = matched
             } else {
                 recordAuthFailure(peerIP)
                 if let retryAfter = rateLimitRetryAfter(peerIP) {
@@ -425,7 +449,7 @@ actor HostHTTPServer {
             return .error("Authentication required.", status: 401, authRequired: true, extraHeaders: extra)
         }
 
-        let resp = await response(to: request, local: false, direct: true, origin: origin, clientIP: peerIP, hostHeader: host, inlineStatus: authenticated)
+        let resp = await response(to: request, local: false, direct: true, origin: origin, clientIP: peerIP, hostHeader: host, inlineStatus: authenticated, authToken: authToken)
         if clearStaleCookie {
             var respHeaders = resp.headers
             respHeaders["set-cookie"] = makeClearDirectCookie()
@@ -532,14 +556,14 @@ actor HostHTTPServer {
             return rateLimitedResponse(retryAfter: retryAfter)
         }
         let candidate = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard DirectNetworkConfig.tokenMatches(candidate, expected: directConfig.token) else {
+        guard let matchedToken = matchedDirectToken(candidate) else {
             recordAuthFailure(peerIP)
             return .error("Incorrect passcode.", status: 401, authRequired: true)
         }
         clearAuthFailures(peerIP)
         do {
             return try .json(["ok": true], status: 200, extraHeaders: [
-                "Set-Cookie": makeDirectCookie(token: directConfig.token)
+                "Set-Cookie": makeDirectCookie(token: matchedToken)
             ])
         } catch {
             return .error(error.localizedDescription, status: 500)
@@ -703,7 +727,7 @@ actor HostHTTPServer {
         return inlined.data(using: .utf8)!
     }
 
-    private func response(to request: HTTPRequest, local: Bool, direct: Bool, origin: String, clientIP: String?, hostHeader: String?, inlineStatus: Bool = true) async -> HostResponse {
+    private func response(to request: HTTPRequest, local: Bool, direct: Bool, origin: String, clientIP: String?, hostHeader: String?, inlineStatus: Bool = true, authToken: String? = nil) async -> HostResponse {
         if request.path == "/api/files/upload" && request.method == "POST" {
             guard originMatches(request.headers["origin"], expected: origin) else {
                 return .error("Open this action from TailRemote.", status: 403)
@@ -719,7 +743,7 @@ actor HostHTTPServer {
             }
             // JSON can encode each clipboard byte as a six-byte Unicode escape.
             let maxBytes = request.path == "/api/clipboard" ? (12 * 1024 * 1024 + 4096) : (512 * 1024)
-            let token = direct ? directConfig.token : nil
+            let token = direct ? authToken : nil
             do {
                 let input = HostRequest(
                     method: request.method,
@@ -755,7 +779,7 @@ actor HostHTTPServer {
                    body: Data(),
                    local: local,
                    direct: direct,
-                   directToken: direct ? directConfig.token : nil,
+                   directToken: direct ? authToken : nil,
                    clientIP: clientIP,
                    hostHeader: hostHeader
                )),

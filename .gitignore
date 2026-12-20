@@ -10,3 +10,7 @@ tailrtc/.deps/
 
 .vendor/
 macos/.vendor/
+<<<<<<< HEAD
+=======
+macos/Packaging/easytier/
+>>>>>>> feat/easytier-integration

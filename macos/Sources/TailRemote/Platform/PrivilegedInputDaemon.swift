@@ -415,6 +415,8 @@ enum PrivilegedInputDaemon {
         }
         chmod(path, 0o666)
         NSLog("TailRemote daemon: listening on %@", path)
+        EasyTierDaemon.autostartDesired()
+        EasyTierDaemon.serve()
 
         let acceptQueue = DispatchQueue(label: "com.reddawn.tailremote.daemon.accept", qos: .userInteractive)
         let monitorQueue = DispatchQueue(label: "com.reddawn.tailremote.daemon.console-monitor", qos: .userInteractive)
@@ -471,7 +473,7 @@ enum PrivilegedInputDaemon {
     }
 
     /// Ensures only a validly signed TailRemote process for root or the active console user can submit HID events.
-    private static func authenticatedTailRemotePeerUID(_ fd: Int32) -> uid_t? {
+    static func authenticatedTailRemotePeerUID(_ fd: Int32) -> uid_t? {
         guard let requirement = trustedPeerRequirement else { return nil }
         var token = audit_token_t()
         var len = socklen_t(MemoryLayout<audit_token_t>.size)

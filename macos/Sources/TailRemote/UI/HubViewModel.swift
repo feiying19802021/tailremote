@@ -33,6 +33,12 @@ struct HubState: Equatable {
     let directError: String?
     let directCopied: Bool
     let shareTab: HubViewModel.ShareTab
+    let easytierEnabled: Bool
+    let easytierConnected: Bool
+    let easytierSelfIP: String?
+    let easytierPeerCount: Int
+    let easytierServer: String
+    let easytierError: String?
     let aiCopiedTarget: AICopyTarget?
     let updaterState: AppUpdater.State
     let appVersion: String
@@ -175,18 +181,50 @@ final class HubViewModel {
     var directCopied = false {
         didSet { if directCopied != oldValue { notifyChange() } }
     }
-    var shareTab: ShareTab = (UserDefaults.standard.string(forKey: "ShareTab") == "direct" ? .direct : .tailscale) {
+    var shareTab: ShareTab = {
+        switch UserDefaults.standard.string(forKey: "ShareTab") {
+        case "direct": return .direct
+        case "easytier": return .easytier
+        default: return .tailscale
+        }
+    }() {
         didSet {
+            let raw: String
+            switch shareTab {
+            case .direct: raw = "direct"
+            case .easytier: raw = "easytier"
+            case .tailscale: raw = "tailscale"
+            }
             #if !TAILREMOTE_RELEASE_APP || TAILREMOTE_UI_TEST
             if !UITestHarness.isEnabled(CommandLine.arguments) {
-                UserDefaults.standard.set(shareTab == .direct ? "direct" : "tailscale", forKey: "ShareTab")
+                UserDefaults.standard.set(raw, forKey: "ShareTab")
             }
             #else
-            UserDefaults.standard.set(shareTab == .direct ? "direct" : "tailscale", forKey: "ShareTab")
+            UserDefaults.standard.set(raw, forKey: "ShareTab")
             #endif
             if shareTab != oldValue { notifyChange() }
         }
     }
+
+    var easytierEnabled = false {
+        didSet { if easytierEnabled != oldValue { notifyChange() } }
+    }
+    var easytierConnected = false {
+        didSet { if easytierConnected != oldValue { notifyChange() } }
+    }
+    var easytierSelfIP: String? {
+        didSet { if easytierSelfIP != oldValue { notifyChange() } }
+    }
+    var easytierPeerCount = 0 {
+        didSet { if easytierPeerCount != oldValue { notifyChange() } }
+    }
+    var easytierServer = "" {
+        didSet { if easytierServer != oldValue { notifyChange() } }
+    }
+    var easytierError: String? {
+        didSet { if easytierError != oldValue { notifyChange() } }
+    }
+    private var easytierInFlight = false
 
     private var directInFlight = false
     private var desiredDirectEnabled: Bool?
@@ -196,7 +234,7 @@ final class HubViewModel {
     private var aiCopyResetWork: DispatchWorkItem?
 
     enum ShareTab: Equatable {
-        case tailscale, direct
+        case tailscale, easytier, direct
     }
 
     var directShareURL: String? {
@@ -272,6 +310,12 @@ final class HubViewModel {
             directError: directError,
             directCopied: directCopied,
             shareTab: shareTab,
+            easytierEnabled: easytierEnabled,
+            easytierConnected: easytierConnected,
+            easytierSelfIP: easytierSelfIP,
+            easytierPeerCount: easytierPeerCount,
+            easytierServer: easytierServer,
+            easytierError: easytierError,
             aiCopiedTarget: aiCopiedTarget,
             updaterState: updater.state,
             appVersion: updater.currentVersion
@@ -315,6 +359,18 @@ final class HubViewModel {
             if !directInFlight {
                 directEnabled = host.directConfig.enabled
             }
+            easytierEnabled = host.easytierHost.enabled
+            easytierServer = host.easytierHost.configServer
+            easytierError = host.easytierError
+            if let easytier = host.easytier, let selfIP = easytier.selfNode.ipv4 {
+                easytierConnected = true
+                easytierSelfIP = selfIP
+                easytierPeerCount = easytier.peers.filter { $0.ipv4 != nil && $0.ipv4 != selfIP }.count
+            } else {
+                easytierConnected = false
+                easytierSelfIP = nil
+                easytierPeerCount = 0
+            }
             directPort = host.directConfig.port
             directToken = host.directConfig.token
             directError = host.directError
@@ -335,7 +391,7 @@ final class HubViewModel {
         background: Bool = false,
         completion: (@MainActor () -> Void)? = nil
     ) {
-        if background && host.access == nil && directEnabled {
+        if background && host.access == nil && host.easytier == nil && directEnabled {
             completion?()
             return
         }
@@ -363,7 +419,9 @@ final class HubViewModel {
                 completion?()
                 return
             }
-            guard let access = self.host.access else {
+            let access = self.host.access
+            let etEndpoints = self.easytierEndpoints()
+            guard access != nil || !etEndpoints.isEmpty else {
                 self.performBatch {
                     self.peers = []
                     self.discoveryError = self.host.networkError
@@ -371,6 +429,34 @@ final class HubViewModel {
                 self.onPeersUpdated([])
                 finish()
                 return
+            }
+            let join = PeerDiscoveryJoinState()
+            let settle: @MainActor () -> Void = {
+                guard join.tailnetDone, join.etDone, !join.fired else { return }
+                join.fired = true
+                var combined = join.tailnet
+                if !join.et.isEmpty {
+                    let seen = Set(combined.map { $0.name.lowercased() })
+                    combined.append(contentsOf: join.et.filter { !seen.contains($0.name.lowercased()) })
+                    combined = PeerDiscovery.sortedPeers(combined)
+                }
+                let merged = self.reconcileViewing(combined, since: startEpoch)
+                self.performBatch {
+                    self.discoveryError = combined.isEmpty ? join.tailnetError : nil
+                    self.peers = merged
+                }
+                self.onPeersUpdated(merged)
+                finish()
+            }
+            if !etEndpoints.isEmpty {
+                join.etDone = false
+                PeerDiscovery.discoverEasyTier(endpoints: etEndpoints) { found in
+                    DispatchQueue.main.async {
+                        join.et = found
+                        join.etDone = true
+                        settle()
+                    }
+                }
             }
             let onPartial: (@Sendable ([DesktopPeer]) -> Void)?
             if self.peers.isEmpty {
@@ -388,29 +474,30 @@ final class HubViewModel {
             } else {
                 onPartial = nil
             }
-            PeerDiscovery.discover(
-                recent: self.readRecent(),
-                nodes: access.peers,
-                onPartial: onPartial
-            ) { [weak self] result in
-                DispatchQueue.main.async {
-                    guard let self else {
-                        completion?()
-                        return
-                    }
-                    switch result {
-                    case .success(let found):
-                        let merged = self.reconcileViewing(found, since: startEpoch)
-                        self.performBatch {
-                            self.discoveryError = nil
-                            self.peers = merged
+            if let access {
+                PeerDiscovery.discover(
+                    recent: self.readRecent(),
+                    nodes: access.peers,
+                    onPartial: onPartial
+                ) { [weak self] result in
+                    DispatchQueue.main.async {
+                        guard let self else {
+                            completion?()
+                            return
                         }
-                        self.onPeersUpdated(merged)
-                    case .failure(let error):
-                        self.discoveryError = error.localizedDescription
+                        switch result {
+                        case .success(let found):
+                            join.tailnet = found
+                        case .failure(let error):
+                            join.tailnetError = error.localizedDescription
+                        }
+                        join.tailnetDone = true
+                        settle()
                     }
-                    finish()
                 }
+            } else {
+                join.tailnetDone = true
+                settle()
             }
         }
         if skipSync {
@@ -419,6 +506,27 @@ final class HubViewModel {
             onSyncTailnet {
                 afterSync()
             }
+        }
+    }
+
+    /// EasyTier peers reachable via the Direct signaling port, authenticated with
+    /// the network-wide share token derived from the config-server credentials.
+    private func easytierEndpoints() -> [PeerDiscovery.EasyTierEndpoint] {
+        guard let easytier = host.easytier,
+              let token = easytier.selfNode.shareToken, !token.isEmpty else { return [] }
+        let port = host.easytierHost.peerPort
+        let ownIP = easytier.selfNode.ipv4
+        return easytier.peers.compactMap { peer in
+            guard let ipv4 = peer.ipv4, ipv4 != ownIP else { return nil }
+            return PeerDiscovery.EasyTierEndpoint(
+                id: peer.id,
+                hostname: peer.hostname,
+                ipv4: ipv4,
+                networkPath: peer.networkPath,
+                latencyMs: peer.latencyMs.map { Int($0) },
+                port: port,
+                token: token
+            )
         }
     }
 
@@ -498,6 +606,33 @@ final class HubViewModel {
             case .success: completion(nil)
             case .failure(let error): completion(error.localizedDescription)
             }
+        }
+    }
+
+    func setEasyTierEnabled(_ enabled: Bool) {
+        easytierEnabled = enabled
+        guard !easytierInFlight else { return }
+        easytierInFlight = true
+        host.updateEasyTierHost(enabled: enabled) { [weak self] error in
+            guard let self else { return }
+            self.easytierInFlight = false
+            if let error {
+                NSLog("TailRemote EasyTier hosting: %@", error.localizedDescription)
+                self.easytierError = error.localizedDescription
+            }
+            self.refreshLocal()
+        }
+    }
+
+    func setEasyTierConfig(_ server: String, completion: @escaping @MainActor (String?) -> Void) {
+        guard !server.isEmpty else { completion("Config server cannot be empty."); return }
+        guard !easytierInFlight else { completion("Another EasyTier change is in flight."); return }
+        easytierInFlight = true
+        host.updateEasyTierHost(configServer: server) { [weak self] error in
+            guard let self else { completion(nil); return }
+            self.easytierInFlight = false
+            self.refreshLocal()
+            completion(error.map { $0.localizedDescription })
         }
     }
 
@@ -758,4 +893,16 @@ final class HubViewModel {
             }
         }
     }
+}
+
+/// Join state for merging Tailnet + EasyTier peer discovery (main-thread only).
+/// NOTE: declared at file scope on purpose — Swift 6.0.x crashes in IRGen when
+/// emitting metadata for classes nested inside functions.
+final class PeerDiscoveryJoinState {
+    var tailnetDone = false
+    var etDone = true
+    var tailnet: [DesktopPeer] = []
+    var et: [DesktopPeer] = []
+    var tailnetError: String?
+    var fired = false
 }

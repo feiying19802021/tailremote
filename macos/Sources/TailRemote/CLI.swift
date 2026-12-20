@@ -77,7 +77,8 @@ enum TailRemoteCLI {
           tailremote direct off              Disable Direct Network listener
           tailremote direct rotate-token     Generate a new Direct Network access token
           tailremote easytier on [--server URL] [--hostname NAME] [--port N]
-                                    Host easytier-core via the privileged daemon (config-server join)
+                                    Host easytier-core via the privileged daemon (config-server join);
+                                    --server is required the first time (no built-in default)
           tailremote easytier off            Stop hosted easytier-core
           tailremote easytier status         Show EasyTier hosting, network and peers
           tailremote wake <peer|mac>         Send Wake-on-LAN packet to an offline peer or MAC
@@ -392,6 +393,9 @@ enum TailRemoteCLI {
             default: break
             }
             if action != "status" {
+                if action == "on", cfg.configServer.isEmpty {
+                    return failC("easytier on requires a config server: --server tcp://your-host:8002/user")
+                }
                 do { try SettingsStore.saveEasyTierHost(cfg) }
                 catch { return fail(error.localizedDescription) }
                 if action == "on" {

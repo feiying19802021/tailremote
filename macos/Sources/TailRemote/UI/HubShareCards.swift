@@ -437,7 +437,7 @@ final class EasyTierShareCard: NSObject, NSTextFieldDelegate {
 
         serverField.translatesAutoresizingMaskIntoConstraints = false
         serverField.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
-        serverField.placeholderString = AppLanguage.shared.t("easytier.serverLabel")
+        serverField.placeholderString = "tcp://<your-host>:8002/<user>"
         serverField.lineBreakMode = .byTruncatingMiddle
         serverField.delegate = self
         serverField.target = self
@@ -511,7 +511,7 @@ final class EasyTierShareCard: NSObject, NSTextFieldDelegate {
         if !editingServer && serverField.stringValue != state.easytierServer {
             serverField.stringValue = state.easytierServer
         }
-        serverField.placeholderString = lang.t("easytier.serverLabel")
+        serverField.placeholderString = "tcp://<your-host>:8002/<user>"
         serverField.toolTip = fieldEnabled ? state.easytierServer : lang.t("easytier.locked")
     }
 

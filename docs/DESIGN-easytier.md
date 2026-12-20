@@ -9,15 +9,15 @@ Host 侧 easytier-core 由运维预置，仅两条参数：
 
 ```
 # Linux (systemd)
-ExecStart=/opt/easytier/easytier-core --hostname <id> --config-server tcp://et.eweicloud.com:8002/user
+ExecStart=/opt/easytier/easytier-core --hostname <id> --config-server tcp://<config-host>:8002/<user>
 
 # macOS: 由现有特权 LaunchDaemon 以相同参数启动（TUN 需要 root）
 ```
 
-网络名/密钥、入口节点（`tcp://et.eweicloud.com:11010`）、`dhcp=true`、监听端口全部由
+网络名/密钥、入口节点（`tcp://<entry-host>:11010`）、`dhcp=true`、监听端口全部由
 config-server 下发，TailRemote **不处理任何组网凭据**。
 
-## 实测结论（对 et.eweicloud.com:8002/user 真实连接）
+## 实测结论（对自有 config-server 真实连接）
 
 | 事项 | 结果 |
 |---|---|
@@ -100,10 +100,12 @@ EasyTierControl ──unix /var/run/tailremote/easytier.sock──▶ TailRemote
 token = Crockford32( SHA-256("tailremote/easytier/" + network_name + "/" + network_secret )[0:30bit] )  → 6 字符
 ```
 
-- 输入来自 config-server 下发（`node info` → config 字段），网络内所有节点派生同一值
+- 输入来自 config-server 下发（`node info` → config 字段），网络内所有节点派生同一值（此 token 亦从不出现在代码/测试/文档中）
 - 与 Direct 6 位短 token 体系完全兼容（/t/、QR、归一化）
-- 只在 easytier 网络内部可达（监听虽绑 0.0.0.0，但 et 虚网 IP 不出 LAN 路由）；
-  审计注意：Direct 端口对 LAN 同样开放，共享 token 等同于把 LAN 侧也放行，需要 LAN 隔离时关闭 hosting
+- **Direct Network 开关是 7444 串流服务的总闸**：关闭后 LAN 与 VPN（easytier 虚网）同时停止服务；
+  EasyTier hosting 只让同一端口额外接受派生 token 作为第二凭据，绝不会自行拉起监听
+- config-server 地址无内置默认值（运营者自配）；开启 hosting 前必须非空，否则 400 拒绝
+- 实测教训：两个站点 LAN 同为 10.0.0.0/24 时，peer 的 subnet 代理路由会劫持本机 LAN（手机回程失联）。已由网络侧整改（隧道/站点网段去重叠）；`--bind-device` 只保护 connector，不阻止路由注入，不作为契约参数
 
 ## CLI
 

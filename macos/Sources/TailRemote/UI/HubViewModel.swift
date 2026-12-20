@@ -190,7 +190,7 @@ final class HubViewModel {
     var easytierPeerCount = 0 {
         didSet { if easytierPeerCount != oldValue { notifyChange() } }
     }
-    var easytierServer = ETAccess.defaultConfigServer {
+    var easytierServer = "" {
         didSet { if easytierServer != oldValue { notifyChange() } }
     }
     var easytierError: String? {

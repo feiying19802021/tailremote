@@ -95,11 +95,11 @@ actor HostHTTPServer {
     private var directTask: Task<Void, Never>?
     private var directConfig = DirectNetworkConfig()
     private var directGeneration: UInt64 = 0
-    /// Network-wide EasyTier token (derived from config-server credentials). When set,
-    /// the Direct pipeline also accepts it and auto-runs the listener on the Direct
-    /// port even if the user-facing Direct Network toggle is off.
+    /// Network-wide EasyTier token (derived from config-server credentials). While the
+    /// Direct Network listener is enabled, it is accepted as a second credential on the
+    /// same port. It never starts or keeps the listener alive by itself: the user-facing
+    /// Direct toggle is the master switch for LAN *and* VPN streaming.
     private var easytierToken: String?
-    private var directListenerPort: UInt16?
     private var authFailures: [String: [Date]] = [:]
     private var globalAuthFailures: [Date] = []
 
@@ -168,49 +168,7 @@ actor HostHTTPServer {
     func setRemoteURL(_ url: URL?) { remoteOrigin = url?.absoluteString }
 
     func setEasyTierToken(_ token: String?) async {
-        let changed = easytierToken != token
         easytierToken = token
-        guard changed else { return }
-        if token != nil {
-            if directConfig.enabled { return } // user listener already governs the port
-            await ensureEasyTierListener()
-        } else if !directConfig.enabled {
-            await stopDirect()
-            directListenerPort = nil
-        }
-    }
-
-    private func ensureEasyTierListener() async {
-        guard easytierToken != nil, !directConfig.enabled else { return }
-        let port = directConfig.port
-        if directListener != nil {
-            if directListenerPort == port { return }
-            await stopDirect()
-            directListenerPort = nil
-        }
-        let newServer = TailHTTPServer(host: "0.0.0.0", port: port, reuse: true, pacer: pacer)
-        let newTask = Task {
-            do { try await newServer.run { request in await self.httpResponseDirect(to: request) } }
-            catch is CancellationError { }
-            catch {
-                NSLog("TailRemote EasyTier HTTP: %@", error.localizedDescription)
-            }
-        }
-        do {
-            try await newServer.waitUntilListening()
-        } catch {
-            await newServer.stop()
-            newTask.cancel()
-            return
-        }
-        guard easytierToken != nil, !directConfig.enabled, directListener == nil else {
-            await newServer.stop()
-            newTask.cancel()
-            return
-        }
-        directListener = newServer
-        directTask = newTask
-        directListenerPort = port
     }
     func waitUntilListening() async throws { try await listener.waitUntilListening() }
 
@@ -238,12 +196,7 @@ actor HostHTTPServer {
         if !config.enabled {
             directConfig = config
             clearAllAuthFailures()
-            if easytierToken != nil {
-                await ensureEasyTierListener()
-            } else {
-                await stopDirect()
-                directListenerPort = nil
-            }
+            await stopDirect()
             return
         }
 
@@ -289,7 +242,6 @@ actor HostHTTPServer {
         let oldTask = directTask
         directListener = newServer
         directTask = newTask
-        directListenerPort = config.port
         directConfig = config
         clearAllAuthFailures()
 
@@ -347,8 +299,7 @@ actor HostHTTPServer {
     // MARK: - Direct Network (LAN / VPN) Handler
 
     private func httpResponseDirect(to request: HTTPRequest) async -> HostResponse {
-        guard directConfig.enabled || easytierToken != nil,
-              !directConfig.token.isEmpty || easytierToken != nil else {
+        guard directConfig.enabled, !directConfig.token.isEmpty else {
             return .error("Direct Network is disabled.", status: 403)
         }
         let headers = request.headers
@@ -542,7 +493,7 @@ actor HostHTTPServer {
     }
 
     private func completeDirectAuth(body: Data, peerIP: String) -> HostResponse {
-        guard directConfig.enabled || easytierToken != nil else {
+        guard directConfig.enabled else {
             return .error("Direct access has expired.", status: 401, authRequired: true)
         }
         guard let dict = try? JSONObject.decode(body), let token = dict["token"] as? String else {

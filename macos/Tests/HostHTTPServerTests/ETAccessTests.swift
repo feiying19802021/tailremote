@@ -12,7 +12,7 @@ final class ETAccessTests: XCTestCase {
       "hostname": "tailremote-test-mac",
       "inst_id": "e310ed4d-a724-4b7d-a25f-725b4fc54c6f",
       "listeners": ["tcp://0.0.0.0:11010", "udp://0.0.0.0:11010"],
-      "config": "hostname = \"tailremote-test-mac\"\ninstance_name = \"pr-test-net\"\ndhcp = true\n\n[network_identity]\nnetwork_name = \"pr-test-net\"\nnetwork_secret = \"pr-test-secret\"\n\n[[peer]]\nuri = \"tcp://et.eweicloud.com:11010\"\n",
+      "config": "hostname = \"tailremote-test-mac\"\ninstance_name = \"pr-test-net\"\ndhcp = true\n\n[network_identity]\nnetwork_name = \"pr-test-net\"\nnetwork_secret = \"pr-test-secret\"\n\n[[peer]]\nuri = \"tcp://relay.example:11010\"\n",
       "version": "2.6.4-8428a89d"
     }
     """
@@ -36,7 +36,7 @@ final class ETAccessTests: XCTestCase {
       {
         "cidr": "",
         "ipv4": "",
-        "hostname": "PublicServer_et.eweicloud.com",
+        "hostname": "PublicServer_relay-example",
         "cost": "p2p",
         "lat_ms": "-",
         "loss_rate": "-",
@@ -138,10 +138,14 @@ final class ETAccessTests: XCTestCase {
     }
 
     func testLaunchArgumentsMatchDeploymentContract() {
-        let config = ETAccess.Config()
+        var config = ETAccess.Config()
+        config.configServer = "tcp://relay.example:8002/user"
         XCTAssertEqual(
             config.launchArguments(defaultHostname: "feiying-mac"),
-            ["--hostname", "feiying-mac", "--config-server", "tcp://et.eweicloud.com:8002/user"]
+            ["--hostname", "feiying-mac", "--config-server", "tcp://relay.example:8002/user"]
         )
+        // No built-in config server: enabling hosting without one is rejected upstream,
+        // and the argument builder never emits a --config-server flag for an empty value.
+        XCTAssertEqual(ETAccess.Config().launchArguments(defaultHostname: "m"), ["--hostname", "m"])
     }
 }

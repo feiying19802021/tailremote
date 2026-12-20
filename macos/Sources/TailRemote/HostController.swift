@@ -412,6 +412,10 @@ final class HostController {
         var next = easytierHost
         if let enabled { next.enabled = enabled }
         if let configServer, !configServer.isEmpty { next.configServer = configServer }
+        if next.enabled && next.configServer.isEmpty {
+            completion(PlatformError("EasyTier requires a config server URL (e.g. tcp://your-host:8002/user).", status: 400))
+            return
+        }
         do {
             try SettingsStore.saveEasyTierHost(next)
         } catch {
@@ -436,6 +440,9 @@ final class HostController {
         if let bin = body["binPath"] as? String { next.binPath = bin }
         if let port = JSONObject.int(body, "peerPort"), port > 1023, port <= 65535, port != Int(TSAccess.remotePort) {
             next.peerPort = UInt16(port)
+        }
+        if next.enabled && next.configServer.isEmpty {
+            throw PlatformError("EasyTier requires a config server URL (e.g. tcp://your-host:8002/user).", status: 400)
         }
         if next == easytierHost {
             return ["easytierHost": easytierHost.dictionary, "changed": false]

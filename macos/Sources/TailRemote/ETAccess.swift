@@ -7,7 +7,7 @@ import Foundation
 /// LaunchDaemon/privileged helper on macOS) and joins the network purely via the
 /// operator's config server, e.g.:
 ///
-///   easytier-core --hostname <device-id> --config-server tcp://et.eweicloud.com:8002/user
+///   easytier-core --hostname <device-id> --config-server <operator-url>
 ///
 /// Network name/secret, entry peers and DHCP settings are delivered by the config
 /// server, so TailRemote never handles them. This module only *observes* the running
@@ -20,8 +20,6 @@ import Foundation
 /// this path. Signaling reuses the DirectNetwork token pipeline (HTTP + short token)
 /// bound to the easytier interface.
 struct ETAccess: Sendable {
-    static let defaultConfigServer = "tcp://et.eweicloud.com:8002/user"
-
     let addresses: [String]   // own virtual IPv4 (empty IPv6 support for now)
     let peers: [Node]
     let selfNode: SelfNode
@@ -47,15 +45,17 @@ struct ETAccess: Sendable {
     // MARK: - Config (startup contract for the provisioned daemon)
 
     struct Config: Equatable, Sendable {
-        var configServer: String = ETAccess.defaultConfigServer
+        /// Operator-supplied config server (no built-in default; required to join).
+        var configServer: String = ""
         /// easytier --hostname; empty means the system local name.
         var hostname: String = ""
 
         func launchArguments(defaultHostname: String) -> [String] {
-            [
-                "--hostname", hostname.isEmpty ? defaultHostname : hostname,
-                "--config-server", configServer
+            var args = [
+                "--hostname", hostname.isEmpty ? defaultHostname : hostname
             ]
+            if !configServer.isEmpty { args += ["--config-server", configServer] }
+            return args
         }
     }
 

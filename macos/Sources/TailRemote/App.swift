@@ -117,6 +117,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Task {
                 let hostingError: Error? = await Task.detached(priority: .userInitiated) {
                     if config.enabled {
+                        guard !config.configServer.isEmpty else {
+                            return EasyTierControl.ControlError(message: "EasyTier requires a config server URL (e.g. tcp://your-host:8002/user).")
+                        }
                         let result = EasyTierControl.ensureRunning(
                             config,
                             defaultHostname: Host.current().localizedName ?? "Mac"
@@ -248,9 +251,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if host.easytierHost.enabled {
             let cfg = host.easytierHost
-            await Task.detached(priority: .utility) {
-                _ = EasyTierControl.ensureRunning(cfg, defaultHostname: Host.current().localizedName ?? "Mac")
-            }.value
+            if cfg.configServer.isEmpty {
+                host.easytierError = "EasyTier requires a config server URL (e.g. tcp://your-host:8002/user)."
+            } else {
+                await Task.detached(priority: .utility) {
+                    _ = EasyTierControl.ensureRunning(cfg, defaultHostname: Host.current().localizedName ?? "Mac")
+                }.value
+            }
         }
         do {
             host.easytier = try await ETAccess.connect()

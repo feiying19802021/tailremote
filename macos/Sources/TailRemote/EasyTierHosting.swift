@@ -6,7 +6,9 @@ struct EasyTierHostConfig: Equatable, Sendable {
     /// When true, TailRemote asks the privileged daemon to run easytier-core
     /// (TUN mode) with the fixed contract: --hostname <id> --config-server <url>.
     var enabled: Bool = false
-    var configServer: String = ETAccess.defaultConfigServer
+    /// Operator-supplied config server (empty until the user enters one; enabling
+    /// hosting without it is rejected).
+    var configServer: String = ""
     /// easytier --hostname; empty means the machine's local name.
     var hostname: String = ""
     /// easytier-core path; empty means the first installed candidate.
@@ -23,7 +25,7 @@ struct EasyTierHostConfig: Equatable, Sendable {
 
     init(dictionary dict: [String: Any]) {
         self.enabled = JSONObject.bool(dict, "enabled") ?? false
-        self.configServer = dict["configServer"] as? String ?? ETAccess.defaultConfigServer
+        self.configServer = dict["configServer"] as? String ?? ""
         self.hostname = dict["hostname"] as? String ?? ""
         self.binPath = dict["binPath"] as? String ?? ""
         if let port = JSONObject.int(dict, "peerPort"), port > 0, port <= 65535 {
@@ -140,10 +142,11 @@ enum EasyTierControl {
 
 extension EasyTierHostConfig {
     func launchArguments(defaultHostname: String) -> [String] {
-        [
-            "--hostname", hostname.isEmpty ? defaultHostname : hostname,
-            "--config-server", configServer
+        var args = [
+            "--hostname", hostname.isEmpty ? defaultHostname : hostname
         ]
+        if !configServer.isEmpty { args += ["--config-server", configServer] }
+        return args
     }
 }
 

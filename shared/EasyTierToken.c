@@ -78,6 +78,14 @@ static bool et_toml_value(const char *config, const char *key, char *out, size_t
             }
         }
         const char *after = p + klen;
+        /* key must not be the prefix of a longer identifier (e.g. network_names) */
+        {
+            char next = *after;
+            if ((next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') ||
+                (next >= '0' && next <= '9') || next == '_' || next == '-') {
+                continue;
+            }
+        }
         while (*after == ' ') after++;
         if (*after != '=') continue;
         after++;

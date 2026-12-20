@@ -47,7 +47,7 @@ int main() {
         std::printf("FAIL parse identity: name=%s secret=%s\n", name, secret);
         ++failures;
     }
-    const char* decoy = "xnetwork_name = \"bad\"\nnetwork_names = \"bad2\"\nnetwork_name = \"good\"\n";
+    const char* decoy = "xnetwork_name = \"bad\"\nnetwork_names = \"bad2\"\nnetwork_name = \"good\"\nnetwork_secret = \"ok\"\n";
     if (!et_parse_network_identity(decoy, name, sizeof(name), secret, sizeof(secret)) ||
         std::strcmp(name, "good") != 0) {
         std::printf("FAIL decoy parse\n");

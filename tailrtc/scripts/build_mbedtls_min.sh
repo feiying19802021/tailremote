@@ -105,7 +105,14 @@ fi
 C_FLAGS="-Oz -ffunction-sections -fdata-sections -fno-unwind-tables -fno-asynchronous-unwind-tables -fvisibility=hidden -DNDEBUG"
 EXTRA_CMAKE_ARGS=()
 if [[ "$(uname -s)" == "Darwin" ]]; then
-    C_FLAGS+=" -flto=thin"
+    # Thin-LTO archives embed the build compiler's bitcode and can only be linked
+    # by a linker of that same generation. Cross builds (e.g. older swift.org
+    # toolchains on Intel hosts targeting arm64) set TAILRTC_MBEDTLS_NO_LTO=1.
+    if [[ "${TAILRTC_MBEDTLS_NO_LTO:-0}" == "1" ]]; then
+        echo "TAILRTC_MBEDTLS_NO_LTO=1: building native objects (no thin-LTO)"
+    else
+        C_FLAGS+=" -flto=thin"
+    fi
     EXTRA_CMAKE_ARGS+=(-DCMAKE_OSX_DEPLOYMENT_TARGET="$OSX_DEPLOYMENT_TARGET" -DCMAKE_OSX_ARCHITECTURES="$TARGET_ARCH")
 elif [[ "$(uname -s)" == "Linux" ]]; then
     C_FLAGS+=" -fno-exceptions -fomit-frame-pointer -fno-ident -fmerge-all-constants"

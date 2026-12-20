@@ -79,7 +79,15 @@ final class HubViewModel {
             _ context: String,
             _ rawError: String,
             _ status: String
-        ) -> Void = NonModalAlert.presentError
+        ) -> Void = { tag, title, summary, context, rawError, status in
+            // Swift < 6.2 has no dynamic actor isolation: referencing the
+            // @MainActor default value from this (nonisolated) initializer
+            // context fails to compile there. assumeIsolated is sound — every
+            // caller of ServiceHooks() runs on the main actor.
+            MainActor.assumeIsolated {
+                NonModalAlert.presentError(tag: tag, title: title, summary: summary, context: context, rawError: rawError, status: status)
+            }
+        }
     }
     var serviceHooks = ServiceHooks()
 

@@ -97,6 +97,16 @@ def main() -> int:
             cdp.call("Runtime.enable", session_id=session_id)
             cdp.call("Network.enable", session_id=session_id)
 
+            # The app picks its UI language from navigator at module-load time.
+            # Headless Chrome on macOS follows the OS locale regardless of --lang,
+            # so pin en-US before any page script runs to keep assertions stable.
+            cdp.call(
+                "Page.addScriptToEvaluateOnNewDocument",
+                {"source": "Object.defineProperty(navigator,'language',{get:()=>'en-US'});"
+                            "Object.defineProperty(navigator,'languages',{get:()=>['en-US']});"},
+                session_id=session_id,
+            )
+
             cdp.call("Page.navigate", {"url": f"http://127.0.0.1:{port}/"}, session_id=session_id)
 
             # Wait for app.js to boot, fetch /api/status, and render the no-display state

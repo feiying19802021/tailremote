@@ -84,9 +84,11 @@ rsync -a --delete ../web/ "$app/Contents/Resources/Web/"
 
 # Bundle EasyTier binaries when fetched (scripts/fetch-easytier-macos.sh).
 rm -rf "$app/Contents/Helpers"
-if [[ -d "Packaging/easytier/$arch" ]]; then
+et_arch=$arch
+[[ "$arch" == arm64 ]] && et_arch=aarch64   # EasyTier release naming
+if [[ -d "Packaging/easytier/$et_arch" ]]; then
     mkdir -p "$app/Contents/Helpers"
-    cp "Packaging/easytier/$arch/easytier-core" "Packaging/easytier/$arch/easytier-cli" "$app/Contents/Helpers/"
+    cp "Packaging/easytier/$et_arch/easytier-core" "Packaging/easytier/$et_arch/easytier-cli" "$app/Contents/Helpers/"
 fi
 
 if [[ "$configuration" == "release" ]]; then

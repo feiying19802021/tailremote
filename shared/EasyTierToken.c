@@ -1,5 +1,6 @@
 #include "EasyTierToken.h"
 
+#include <stdint.h>
 #include <string.h>
 
 #if defined(_WIN32)

@@ -1,6 +1,7 @@
 #include <winsock2.h>
 #include "Host.h"
 #include "HostInternal.h"
+#include "EasyTier.h"
 #include "DisplayModes.h"
 #include "Firewall.h"
 #include "Service.h"
@@ -552,6 +553,18 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                 }
             }
             if (ticks % 100 == 0) expireAuthFailures(state);
+            if (!test && (ticks == 15 || ticks % 30 == 0)) {
+                // EasyTier presence (externally provisioned core; observe-only).
+                EasyTierState fresh;
+                std::lock_guard lock(mutex);
+                if (refreshEasyTier(fresh)) {
+                    state.et = std::move(fresh);
+                } else {
+                    // Core not observed: the share token must stop being accepted
+                    // (master-switch parity with macOS syncEasyTier).
+                    state.et = EasyTierState{};
+                }
+            }
             bool online = false;
             {
                 std::lock_guard lock(mutex);

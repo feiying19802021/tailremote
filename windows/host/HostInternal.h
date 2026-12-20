@@ -1,5 +1,6 @@
 #pragma once
 #include "DirectNetwork.h"
+#include "EasyTier.h"
 #include "rtc/Session.h"
 #include "Tailnet.h"
 #include "transfer/Transfer.h"
@@ -33,6 +34,7 @@ struct HostState {
     std::wstring web;
     std::mutex mutex;
     Tailnet net;
+    EasyTierState et;  // EasyTier observation (mutex-protected); share token accepted on the Direct port
     DirectConfig directCfg;
     std::string directError;
     std::string lastSessionError;
@@ -68,7 +70,7 @@ void writeUpdateStatus(MutJsonVal out, const updater::RemoteSnapshot& s);
 JsonDoc parseBody(const std::string& text);
 std::string peerIP(const Req& req);
 std::string directPeerIP(const Req& req);
-bool isDirectCookieValid(const Req& req, const std::string& token);
+bool isDirectCookieValid(const Req& req, const std::string& token, const std::string& networkToken = {});
 void registerTailnetAuth(http::Server& server, HostState& state);
 void registerDirectAuth(http::Server& srv, HostState& state);
 void expireAuthFailures(HostState& state);

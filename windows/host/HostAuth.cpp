@@ -46,10 +46,12 @@ static bool extractDirectCookie(const Req& req, std::string& out) {
     }
     return false;
 }
-bool isDirectCookieValid(const Req& req, const std::string& token) {
-    if (token.empty()) return false;
+bool isDirectCookieValid(const Req& req, const std::string& token, const std::string& networkToken) {
+    if (token.empty() && networkToken.empty()) return false;
     std::string val;
-    return extractDirectCookie(req, val) && constantTimeEqual(val, token);
+    if (!extractDirectCookie(req, val)) return false;
+    return constantTimeEqual(val, token) ||
+           (!networkToken.empty() && constantTimeEqual(val, networkToken));
 }
 
 namespace {
@@ -230,7 +232,8 @@ enum class DirectAuthResult { Wrong, Ok, RateLimited };
 DirectAuthResult attemptDirectTokenAuth(std::mutex& mutex, const DirectConfig& directCfg,
                                         AuthFailures& authFailures, const std::string& peer,
                                         const std::string& candidate, int& retryAfterOut,
-                                        std::string& matchedTokenOut) {
+                                        std::string& matchedTokenOut,
+                                        const EasyTierState* et = nullptr) {
     const auto now = Clock::now();
     std::lock_guard lock(mutex);
     retryAfterOut = rateLimitRetryAfterLocked(authFailures, peer, now);
@@ -238,6 +241,15 @@ DirectAuthResult attemptDirectTokenAuth(std::mutex& mutex, const DirectConfig& d
     if (directTokenMatches(candidate, directCfg.token)) {
         clearAuthFailuresLocked(authFailures, peer);
         matchedTokenOut = directCfg.token;
+        return DirectAuthResult::Ok;
+    }
+    // Network-wide EasyTier share token: a second credential on the same port.
+    // It never enables the listener itself (the Direct toggle is the master
+    // switch, checked before this handler runs).
+    if (et && et->authEnabled && !et->shareToken.empty() &&
+        directTokenMatches(candidate, et->shareToken)) {
+        clearAuthFailuresLocked(authFailures, peer);
+        matchedTokenOut = et->shareToken;
         return DirectAuthResult::Ok;
     }
     recordAuthFailureLocked(authFailures, peer, now);
@@ -307,7 +319,8 @@ void registerDirectAuth(http::Server& srv, HostState& state) {
                 int retryAfter = 0;
                 std::string matchedToken;
                 const auto outcome =
-                    attemptDirectTokenAuth(mutex, directCfg, authFailures, peer, pathToken, retryAfter, matchedToken);
+                    attemptDirectTokenAuth(mutex, directCfg, authFailures, peer, pathToken, retryAfter, matchedToken,
+                                           &state.et);
                 if (outcome == DirectAuthResult::RateLimited) {
                     replyAuthError(res, "Too many failed attempts. Try again in a minute.", 429, retryAfter);
                     return http::Server::HandlerResponse::Handled;
@@ -330,7 +343,8 @@ void registerDirectAuth(http::Server& srv, HostState& state) {
             int retryAfter = 0;
             std::string matchedToken;
             const auto outcome = attemptDirectTokenAuth(mutex, directCfg, authFailures, peer,
-                                                        r.get_param_value("token"), retryAfter, matchedToken);
+                                                        r.get_param_value("token"), retryAfter, matchedToken,
+                                                        &state.et);
             if (outcome == DirectAuthResult::RateLimited) {
                 replyAuthError(res, "Too many failed attempts. Try again in a minute.", 429, retryAfter);
                 return http::Server::HandlerResponse::Handled;
@@ -384,6 +398,9 @@ void registerDirectAuth(http::Server& srv, HostState& state) {
                 retryAfter = rateLimitRetryAfterLocked(authFailures, peer, now);
                 if (retryAfter == 0) {
                     if (!directCfg.token.empty() && constantTimeEqual(cookieVal, directCfg.token)) {
+                        cookieAuth = true;
+                    } else if (state.et.authEnabled && !state.et.shareToken.empty() &&
+                               constantTimeEqual(cookieVal, state.et.shareToken)) {
                         cookieAuth = true;
                     } else {
                         invalidCookie = true;
@@ -440,7 +457,7 @@ void registerDirectAuth(http::Server& srv, HostState& state) {
         int retryAfter = 0;
         std::string matchedToken;
         const auto outcome = attemptDirectTokenAuth(mutex, directCfg, authFailures, peer, trim(body.str("token")),
-                                                    retryAfter, matchedToken);
+                                                    retryAfter, matchedToken, &state.et);
         if (outcome == DirectAuthResult::RateLimited) {
             replyAuthError(res, "Too many failed attempts. Try again in a minute.", 429, retryAfter);
             return;

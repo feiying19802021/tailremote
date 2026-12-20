@@ -131,6 +131,8 @@ add_library(host STATIC
   host/HostSessionRoutes.cpp
   host/TailHTTP.cpp
   host/Tailnet.cpp
+  host/EasyTier.cpp
+  ../shared/EasyTierToken.c
   host/SettingsStore.cpp
   host/HttpClient.cpp
   host/Preferences.cpp
@@ -151,6 +153,7 @@ add_library(host STATIC
   host/VirtualDisplay.cpp
   host/VirtualDisplayPackage.cpp
 )
+target_include_directories(host PUBLIC ../shared)
 target_link_libraries(host PUBLIC rtc winhttp wtsapi32 wintrust version setupapi cfgmgr32 newdev windowscodecs powrprof)
 
 add_executable(TailRemote WIN32
@@ -253,6 +256,12 @@ if(TAILREMOTE_BUILD_TESTS)
   add_executable(test_wake_on_lan tests/test_wake_on_lan.cpp)
   target_link_libraries(test_wake_on_lan PRIVATE host)
   add_test(NAME test_wake_on_lan COMMAND test_wake_on_lan)
+
+  add_executable(test_easytier_token tests/test_easytier_token.cpp ../shared/EasyTierToken.c)
+  target_include_directories(test_easytier_token PRIVATE ../shared)
+  target_compile_definitions(test_easytier_token PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+  target_link_libraries(test_easytier_token PRIVATE bcrypt)
+  add_test(NAME test_easytier_token COMMAND test_easytier_token)
 
   add_executable(test_direct_network tests/test_direct_network.cpp)
   target_link_libraries(test_direct_network PRIVATE host)

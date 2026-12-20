@@ -296,6 +296,15 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         }
         writeUpdateStatus(payload.addObj("update"), updaterMgr.snapshot());
         writeDirectStatus(payload.addObj("direct"), directCfg, directError, hostLocal);
+        if (state.et.present || state.et.authEnabled) {
+            auto etObj = payload.addObj("easytier");
+            if (!state.et.self.empty()) etObj.set("self", state.et.self);
+            if (!state.et.hostname.empty()) etObj.set("hostname", state.et.hostname);
+            if (hostLocal) {
+                etObj.set("authEnabled", state.et.authEnabled);
+                if (!state.et.shareToken.empty()) etObj.set("shareToken", state.et.shareToken);
+            }
+        }
         const auto localLans = wol::activeLanInterfaces();
         writeLanList(payload.addArr("lan"), localLans);
         if (!isDirect && !localLans.empty()) {
@@ -653,11 +662,15 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
     auto serveIndexHtml = [&, web, isDirect, buildStatusDoc](const Req& r, Res& res) {
         bool allowInline = !isDirect;
         if (isDirect) {
-            std::string tok;
-            { std::lock_guard lock(mutex); tok = directCfg.token; }
+            std::string tok, netTok;
+            {
+                std::lock_guard lock(mutex);
+                tok = directCfg.token;
+                if (state.et.authEnabled) netTok = state.et.shareToken;
+            }
             auto sc = res.headers.find("Set-Cookie");
             bool bootstrapped = (sc != res.headers.end() && sc->second.find("Max-Age=0") == std::string::npos);
-            allowInline = bootstrapped || isDirectCookieValid(r, tok);
+            allowInline = bootstrapped || isDirectCookieValid(r, tok, netTok);
         }
         if (allowInline && r.method == "GET") {
             std::string html = readSmallFile(fs::join(web, L"index.html"));

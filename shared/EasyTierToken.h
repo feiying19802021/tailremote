@@ -4,6 +4,10 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* EasyTier network-wide share token (must stay byte-identical to the macOS
  * ETAccess.deriveShareToken contract):
  *
@@ -22,5 +26,9 @@ bool et_derive_share_token(const char *network_name, const char *network_secret,
 bool et_parse_network_identity(const char *config,
                                char *name, size_t name_cap,
                                char *secret, size_t secret_cap);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* EASYTIER_TOKEN_H */

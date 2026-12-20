@@ -2,6 +2,8 @@
 
 #include <string>
 
+namespace tv {
+
 // EasyTier presence on Windows, observed from an externally provisioned
 // easytier-core (service/installer join via --config-server). Counterpart of
 // linux tr_easytier / macOS ETAccess: observation only. The network name and
@@ -20,3 +22,5 @@ struct EasyTierState {
 // next to the host executable. Returns true when a usable core was observed
 // and fully replaces `out`; on failure leaves `out` untouched.
 bool refreshEasyTier(EasyTierState& out);
+
+} // namespace tv

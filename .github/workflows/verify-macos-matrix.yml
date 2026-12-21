@@ -8,6 +8,11 @@ name: Verify macOS Arch Matrix (Unsigned)
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_preview:
+        description: 'Create/update an unsigned community-preview GitHub Release on the fork'
+        type: boolean
+        default: true
 
 permissions: {}
 
@@ -120,9 +125,74 @@ jobs:
             }'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload unsigned app
+      - name: Package unsigned dmg + zip + checksums
+        run: |
+          APP="macos/.build/TailRemote.app"
+          VER=$(defaults read "$PWD/$APP/Contents/Info" CFBundleShortVersionString)
+          BASE="TailRemote-${VER}-${ARCH}-preview"
+          DIST="macos/dist-unsigned"
+          rm -rf "$DIST"; mkdir -p "$DIST"
+          STAGING="$DIST/.dmg-staging"
+          mkdir -p "$STAGING"
+          cp -R "$APP" "$STAGING/TailRemote.app"
+          ln -s /Applications "$STAGING/Applications"
+          hdiutil create -volname "TailRemote" -srcfolder "$STAGING" -fs HFS+ -fsargs "-c c=64,a=16,e=16" -layout NONE -ov -format ULMO "$DIST/${BASE}.dmg" >/dev/null
+          rm -rf "$STAGING"
+          ditto -c -k --norsrc --noextattr --keepParent "$APP" "$DIST/${BASE}.zip"
+          (cd "$DIST" && shasum -a 256 "${BASE}.dmg" "${BASE}.zip" > "SHA256SUMS-${ARCH}.txt")
+          ls -lh "$DIST"
+          echo "VERSION=$VER" >> "$GITHUB_ENV"
+
+      - name: Upload unsigned artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: verify-macos-${{ matrix.arch }}
+          name: unsigned-macos-${{ matrix.arch }}
           if-no-files-found: error
-          path: macos/.build/TailRemote.app
+          path: macos/dist-unsigned/
+
+  publish-preview:
+    if: github.event.inputs.publish_preview == 'true'
+    needs: verify-macos
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      PREVIEW_TAG: v2.3.2-intel-preview
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: unsigned-macos-*
+          merge-multiple: true
+          path: preview-artifacts
+
+      - name: Create or update preview release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NOTES: |
+            ## Community preview: Intel (x86_64) macOS build of TailRemote
+
+            **Unofficial, unsigned, not tested by TailRemote's maintainer.** Built by @feiying19802021 from the [`macos-x86-64-pr-clean`](https://github.com/feiying19802021/tailremote/tree/macos-x86-64-pr-clean) branch (based on upstream v2.3.2) to give Intel Mac owners a ready-to-install build while the upstream discussion in LewisOrton/tailremote#64 continues.
+
+            - `TailRemote-<version>-x86_64-preview.dmg` / `.zip` - for Intel Macs (macOS 13+).
+            - `TailRemote-<version>-arm64-preview.dmg` / `.zip` - same branch, Apple Silicon, for comparison.
+
+            ### First launch (builds are not Developer ID signed or notarized)
+            1. Install the app (drag to /Applications, or unzip where you want it).
+            2. Remove the quarantine flag: `xattr -dr com.apple.quarantine /Applications/TailRemote.app` (or right-click the app > Open and confirm).
+            3. Grant Screen Recording & Accessibility **after** the app is in its final location (moving or re-signing invalidates TCC grants).
+            4. Start: open the app for the hub window, or run the same binary as a CLI (`tailremote start`, `tailremote status`).
+
+            ### Verify checksums
+            `shasum -a 256 -c SHA256SUMS-x86_64.txt` (or the `-arm64` file)
+
+            Built by this fork's CI without Apple signing/notarization. No auto-update guarantees; treat as a preview.
+        run: |
+          printf '%s\n' "$NOTES" > notes.md
+          FILES=$(find preview-artifacts -type f \( -name '*-preview.dmg' -o -name '*-preview.zip' -o -name 'SHA256SUMS-*.txt' \) | sort)
+          echo "$FILES"
+          if gh release view "$PREVIEW_TAG" >/dev/null 2>&1; then
+            gh release edit "$PREVIEW_TAG" --title "macOS x86_64 community preview (unsigned)" --notes-file notes.md
+            gh release upload "$PREVIEW_TAG" --clobber $FILES
+          else
+            gh release create "$PREVIEW_TAG" --prerelease --title "macOS x86_64 community preview (unsigned)" --notes-file notes.md $FILES
+          fi

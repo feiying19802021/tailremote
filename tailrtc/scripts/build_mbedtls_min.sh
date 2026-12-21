@@ -17,11 +17,17 @@ SRC_PARENT="$DEPS_DIR/src"
 SRC_DIR="$SRC_PARENT/mbedtls-${MBEDTLS_VERSION}"
 BUILD_DIR="$DEPS_DIR/build-mbedtls-${MBEDTLS_VERSION}"
 BUILD_SRV_DIR="$DEPS_DIR/build-mbedtls-srv-${MBEDTLS_VERSION}"
-INSTALL_DIR="${TAILRTC_MBEDTLS_PREFIX:-$DEPS_DIR/mbedtls-min}"
-STAMP_FILE="$INSTALL_DIR/.tailrtc-mbedtls-stamp"
-
 OSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
 TARGET_ARCH="${ARCH:-$(uname -m)}"
+if [[ "$(uname -s)" == "Darwin" ]]; then
+    # Keep per-target-architecture prefixes so switching between arm64 and x86_64
+    # cross builds does not overwrite the other slice's libraries.
+    DEFAULT_MBEDTLS_DIR="$DEPS_DIR/mbedtls-min-${TARGET_ARCH}"
+else
+    DEFAULT_MBEDTLS_DIR="$DEPS_DIR/mbedtls-min"
+fi
+INSTALL_DIR="${TAILRTC_MBEDTLS_PREFIX:-$DEFAULT_MBEDTLS_DIR}"
+STAMP_FILE="$INSTALL_DIR/.tailrtc-mbedtls-stamp"
 
 sha256_file() {
     if command -v shasum >/dev/null 2>&1; then

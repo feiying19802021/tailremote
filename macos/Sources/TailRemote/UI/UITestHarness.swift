@@ -57,11 +57,12 @@ enum UITestHarness {
         win.displayIfNeeded()
     }
 
-    private static func checkInvariants(_ win: HubWindow, _ tag: String) {
-        check(win.contentView != nil, tag)
+    private static func checkInvariants(_ win: HubWindow, _ tag: String, detail: String = "") {
+        check(win.contentView != nil, "\(tag)\(detail.isEmpty ? "" : " \(detail)"): contentView nil")
         let cs = win.contentRect(forFrameRect: win.frame).size
-        check(cs.width >= HubTheme.windowWidth - 1 && cs.width <= HubTheme.windowWidth + 1, tag)
-        check(cs.height >= HubTheme.minHeight - 1 && cs.height <= HubTheme.maxManualHeight + 1, tag)
+        let suffix = "\(tag)\(detail.isEmpty ? "" : " \(detail)") content=\(cs.width)x\(cs.height) frame=\(win.frame.width)x\(win.frame.height)"
+        check(cs.width >= HubTheme.windowWidth - 1 && cs.width <= HubTheme.windowWidth + 1, "\(suffix) width outside [\(HubTheme.windowWidth - 1), \(HubTheme.windowWidth + 1)]")
+        check(cs.height >= HubTheme.minHeight - 1 && cs.height <= HubTheme.maxManualHeight + 1, "\(suffix) height outside [\(HubTheme.minHeight - 1), \(HubTheme.maxManualHeight + 1)]")
     }
 
     private static func makePeers() -> [DesktopPeer] {
@@ -407,7 +408,7 @@ enum UITestHarness {
 
             if isOpen {
                 win.layoutIfNeeded()
-                checkInvariants(win, "fuzz-step")
+                checkInvariants(win, "fuzz-step", detail: "step=\(step)")
             }
             if step & 15 == 0 { pump(0.002) }
         }

@@ -50,10 +50,35 @@ func isMbedTLS3Prefix(_ prefix: String) -> Bool {
     return contents.range(of: #"#define\s+MBEDTLS_VERSION_MAJOR\s+3\b"#, options: .regularExpression) != nil
 }
 
+func hostArchitecture() -> String? {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/uname")
+    process.arguments = ["-m"]
+    let pipe = Pipe()
+    process.standardOutput = pipe
+    process.standardError = Pipe()
+    do {
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { return nil }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        let arch = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (arch?.isEmpty == false) ? arch : nil
+    } catch {
+        return nil
+    }
+}
+
+// build_mbedtls_min.sh installs Darwin Mbed TLS under .deps/mbedtls-min-<target arch>.
+let mbedtlsTargetArch = ProcessInfo.processInfo.environment["ARCH"] ?? hostArchitecture()
+
 var mbedtlsCandidates: [String] = []
 if let envMbedtlsPrefix = ProcessInfo.processInfo.environment["TAILRTC_MBEDTLS_PREFIX"],
    !envMbedtlsPrefix.isEmpty {
     mbedtlsCandidates.append(envMbedtlsPrefix)
+}
+if let mbedtlsTargetArch, !mbedtlsTargetArch.isEmpty {
+    mbedtlsCandidates.append("\(tailrtcRoot)/.deps/mbedtls-min-\(mbedtlsTargetArch)")
 }
 mbedtlsCandidates.append(contentsOf: [
     "\(tailrtcRoot)/.deps/mbedtls-min",

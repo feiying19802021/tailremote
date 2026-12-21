@@ -17,6 +17,7 @@ elseif(TAILRTC_CRYPTO_BACKEND STREQUAL "mbedtls")
         list(APPEND MBEDTLS_HINTS "$ENV{TAILRTC_MBEDTLS_PREFIX}")
     endif()
     list(APPEND MBEDTLS_HINTS
+        "${CMAKE_CURRENT_SOURCE_DIR}/.deps/mbedtls-min-${CMAKE_HOST_SYSTEM_PROCESSOR}"
         "${CMAKE_CURRENT_SOURCE_DIR}/.deps/mbedtls-min"
         /opt/homebrew/opt/mbedtls@3
         /usr/local/opt/mbedtls@3

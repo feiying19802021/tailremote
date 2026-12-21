@@ -1,0 +1,128 @@
+name: Verify macOS Arch Matrix (Unsigned)
+
+# TEMPORARY - exists only on branch macos-x86-64-build in the feiying19802021/tailremote fork.
+# Mirrors the build-macos job gates from release.yml (arch matrix, cross-build, GUI smoke &
+# deterministic fuzzer, ObjC metadata + headless smoke, size ledger) but stops short of
+# Developer ID signing / notarization, which a fork cannot run without the Apple secrets.
+# Do NOT merge upstream.
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  ESBUILD_VERSION: '0.28.2'
+
+jobs:
+  verify-macos:
+    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x86_64]
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Select newest stable Xcode
+        id: xcode
+        run: |
+          BEST=$(ls -d /Applications/Xcode_*.app 2>/dev/null | grep -viE 'beta|rc' | sort -V | tail -n 1 || true)
+          if [[ -n "$BEST" && -d "$BEST/Contents/Developer" ]]; then
+            sudo xcode-select -s "$BEST/Contents/Developer"
+          fi
+          xcodebuild -version
+          swiftc --version
+          VER=$(xcodebuild -version | tr '\n' '-' | tr -cs 'A-Za-z0-9._-' '_')
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Mbed TLS (macOS ${{ matrix.arch }})
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: tailrtc/.deps/mbedtls-min-${{ matrix.arch }}
+          key: mbedtls-macos-${{ matrix.arch }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('tailrtc/scripts/build_mbedtls_min.sh', 'tailrtc/third_party/mbedtls_tailrtc_config.h', 'tailrtc/third_party/apple_alt/**') }}
+
+      - name: Install xz and pinned esbuild
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: |
+          brew install xz
+          ESBUILD_DIR="$RUNNER_TEMP/esbuild"
+          npm install --prefix "$ESBUILD_DIR" --no-save --ignore-scripts "esbuild@${ESBUILD_VERSION}"
+          ESBUILD_BIN="$ESBUILD_DIR/node_modules/@esbuild/darwin-arm64/bin/esbuild"
+          if [[ ! -x "$ESBUILD_BIN" ]]; then
+            ESBUILD_BIN="$ESBUILD_DIR/node_modules/.bin/esbuild"
+          fi
+          [[ -x "$ESBUILD_BIN" ]] || { echo "::error::Pinned esbuild binary not found in $ESBUILD_DIR"; exit 1; }
+          ACTUAL_VER="$("$ESBUILD_BIN" --version)"
+          [[ "$ACTUAL_VER" == "$ESBUILD_VERSION" ]] || { echo "::error::Expected esbuild ${ESBUILD_VERSION}, got ${ACTUAL_VER}"; exit 1; }
+          echo "ESBUILD_PATH=$ESBUILD_BIN" >> "$GITHUB_ENV"
+
+      - name: macOS Release GUI smoke & deterministic UI fuzzer
+        run: |
+          ./tailrtc/scripts/build_mbedtls_min.sh
+          TAILREMOTE_UI_TEST=1 ./macos/build.sh --release
+          python3 tests/macos/ui_smoke_fuzz.py --app macos/.build/TailRemote.app
+
+      - name: Build unsigned release app
+        run: ./macos/build.sh --release
+
+      - name: Mach-O architecture gate
+        run: |
+          BIN="macos/.build/TailRemote.app/Contents/MacOS/TailRemote"
+          file "$BIN"
+          ARCHS=$(lipo -archs "$BIN")
+          echo "slice architectures: ${ARCHS}"
+          [[ "$ARCHS" == "$ARCH" ]] || { echo "::error::Expected exactly the ${ARCH} slice, got: ${ARCHS}"; exit 1; }
+
+      - name: Release smoke gate (ObjC metadata + headless launch)
+        run: |
+          BIN="macos/.build/TailRemote.app/Contents/MacOS/TailRemote"
+          LOG="${RUNNER_TEMP:-/tmp}/tailremote-smoke.log"
+          OBJC_META=$(otool -ov "$BIN")
+          for sym in HubWindow MainWindowController; do
+            if ! grep -q "$sym" <<<"$OBJC_META"; then
+              echo "::error::Missing ObjC metadata for ${sym} in ${BIN}."
+              exit 1
+            fi
+          done
+          "$BIN" --headless >"$LOG" 2>&1 &
+          PID=$!
+          trap 'kill -TERM "$PID" 2>/dev/null || true' EXIT
+          sleep 3
+          if ! kill -0 "$PID" 2>/dev/null; then
+            STATUS=0
+            wait "$PID" || STATUS=$?
+            cat "$LOG" || true
+            echo "::error::TailRemote exited prematurely during launch smoke test (status ${STATUS})."
+            exit 1
+          fi
+          kill -TERM "$PID"
+          wait "$PID" 2>/dev/null || true
+          trap - EXIT
+          echo "macOS smoke gate passed (ObjC metadata + headless launch)."
+
+      - name: macOS size ledger
+        run: |
+          APP="macos/.build/TailRemote.app"
+          BIN_BYTES=$(stat -f%z "$APP/Contents/MacOS/TailRemote")
+          WEB_BYTES=$(find "$APP/Contents/Resources/Web" -type f -exec stat -f%z {} + | awk '{s+=$1} END {print s+0}')
+          {
+            echo "### macOS Unsigned Size Ledger (${{ matrix.arch }})"
+            echo "| Segment | Bytes | KB |"
+            echo "| --- | ---: | ---: |"
+            awk -v b="$BIN_BYTES" -v w="$WEB_BYTES" 'BEGIN {
+              printf "| Binary (`TailRemote`) | %d | %.1f |\n", b, b/1000
+              printf "| Web assets | %d | %.1f |\n", w, w/1000
+            }'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload unsigned app
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: verify-macos-${{ matrix.arch }}
+          if-no-files-found: error
+          path: macos/.build/TailRemote.app

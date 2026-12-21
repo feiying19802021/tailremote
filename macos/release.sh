@@ -31,7 +31,8 @@ grep -Fq -- "\"${SIGN_IDENTITY}\"" <<<"$identities" || fail "SIGN_IDENTITY '${SI
 export SIGN_IDENTITY
 export HARDENED_RUNTIME=1
 
-arch=${ARCH:-$(uname -m)}
+export ARCH="${ARCH:-$(uname -m)}"
+arch="$ARCH"
 version=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Packaging/Info.plist)
 dist="$PWD/dist"
 mkdir -p "$dist"

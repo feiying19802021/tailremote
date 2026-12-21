@@ -13,7 +13,8 @@ tags: [macos, release, ci]
 
 ## Decisions
 - One artifact per CPU architecture (`TailRemote-<version>-<arch>.{dmg,zip,tar.xz}`, `arch ∈ {arm64, x86_64}`) instead of a universal binary: a fat binary roughly doubles size and breaks the size ceiling. The updater protocol already keys platforms as `macos-<arch>` (`UpdaterTypes.swift`, `scripts/generate-latest-json.mjs`), so per-architecture artifacts need no client change.
-- x86_64 is cross-compiled on Apple Silicon runners via SwiftPM (`swift build --arch`); no Intel CI hardware. Rosetta runs the x86_64 smoke tests on the arm64 runner (unconfirmed: assumed available on GitHub macOS arm64 runners — it is preinstalled).
+- x86_64 is cross-compiled on Apple Silicon runners via SwiftPM (`swift build --arch`); no Intel CI hardware. Rosetta runs the x86_64 smoke tests on the arm64 runner (confirmed on GitHub macOS runners: build/link/L1 GUI smoke all pass).
+- GUI smoke & fuzzer wall-clock budget: Rosetta-translated runs inflate GUI startup several-fold (L1 measured 1.7s native vs 13.2s translated), so `tests/macos/ui_smoke_fuzz.py` detects a translated binary (binary slices vs host arch) and scales the default 15s budget ×4. The seed/steps determinism contract is never relaxed to make cross-arch CI green.
 - `ARCH` is the single source of truth, exported by `macos/build.sh` / `macos/release.sh` (default `uname -m`) and consumed by SwiftPM, `tailrtc/scripts/build_mbedtls_min.sh` (`CMAKE_OSX_ARCHITECTURES`), and `macos/Package.swift` (else host `uname -m`).
 - On Darwin the minimal Mbed TLS install prefix is per-architecture (`tailrtc/.deps/mbedtls-min-<arch>`) so switching target architectures does not rebuild/overwrite the other slice's libraries; Linux/Windows keep the single `mbedtls-min` prefix.
 

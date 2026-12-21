@@ -7,11 +7,20 @@ This document covers building TailRemote from source, signing/notarizing macOS r
 ## Build from Source
 
 ### macOS
-Requires Xcode Command Line Tools (Swift 5.10+) on Apple Silicon (macOS 13.0+):
+Requires Xcode Command Line Tools (Swift 5.10+) on Apple Silicon or Intel (macOS 13.0+):
 
 ```sh
 ./macos/install.sh
 open ~/Applications/TailRemote.app
+```
+
+This builds `TailRemote.app`, installs it to `~/Applications/TailRemote.app`, and symlinks the CLI to `/opt/homebrew/bin/tailremote`.
+
+To cross-compile for the other architecture (e.g. Intel `x86_64` from an Apple Silicon Mac), set `ARCH` — the Mbed TLS dependency and the Swift build both follow it:
+
+```sh
+ARCH=x86_64 ./tailrtc/scripts/build_mbedtls_min.sh
+ARCH=x86_64 ./macos/build.sh   # -> macos/.build/TailRemote.app (x86_64)
 ```
 
 This builds `TailRemote.app`, installs it to `~/Applications/TailRemote.app`, and symlinks the CLI to `/opt/homebrew/bin/tailremote`.
@@ -59,6 +68,9 @@ xcrun notarytool store-credentials tailremote \
 
 # Build, sign with hardened runtime, notarize, and staple
 NOTARY_PROFILE=tailremote ./macos/release.sh
+
+# Same for the Intel slice (cross-compiled on Apple Silicon; artifacts are named *-x86_64)
+NOTARY_PROFILE=tailremote ARCH=x86_64 ./macos/release.sh
 ```
 
 Output artifacts are written to `macos/dist/`.

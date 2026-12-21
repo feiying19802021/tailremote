@@ -16,7 +16,8 @@ for arg in "$@"; do
     esac
 done
 sdk_version=$(xcrun --show-sdk-version)
-arch=${ARCH:-$(uname -m)}
+export ARCH="${ARCH:-$(uname -m)}"
+arch="$ARCH"
 build_flags=(
   -Xlinker -platform_version -Xlinker macos -Xlinker 13.0 -Xlinker "$sdk_version"
 )

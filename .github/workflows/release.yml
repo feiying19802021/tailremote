@@ -191,7 +191,15 @@ jobs:
         run: |
           ./tailrtc/scripts/build_mbedtls_min.sh
           TAILREMOTE_UI_TEST=1 ./macos/build.sh --release
-          python3 tests/macos/ui_smoke_fuzz.py --app macos/.build/TailRemote.app
+          # The L2 fuzzer exercises arch-neutral UI state logic; cross-arch legs execute the
+          # binary under Rosetta, which is not a shipping environment and has shown wall-clock
+          # invariant flakes. Keep the full fuzz on the native leg, L1 GUI smoke everywhere.
+          if [[ "$(uname -m)" == "${ARCH}" ]]; then
+            python3 tests/macos/ui_smoke_fuzz.py --app macos/.build/TailRemote.app
+          else
+            echo "Translated leg (${ARCH} on $(uname -m)): L1 GUI smoke only; L2 fuzz runs on the native leg."
+            python3 tests/macos/ui_smoke_fuzz.py --app macos/.build/TailRemote.app --mode smoke
+          fi
 
       - name: Build and package macOS app
         env:

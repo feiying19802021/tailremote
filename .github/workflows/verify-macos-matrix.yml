@@ -66,6 +66,14 @@ jobs:
           [[ "$ACTUAL_VER" == "$ESBUILD_VERSION" ]] || { echo "::error::Expected esbuild ${ESBUILD_VERSION}, got ${ACTUAL_VER}"; exit 1; }
           echo "ESBUILD_PATH=$ESBUILD_BIN" >> "$GITHUB_ENV"
 
+      - name: Stamp preview version into Info.plist
+        run: |
+          VER=$(sed -n 's/^## v\([0-9][0-9.]*\).*/\1/p' CHANGELOG.md | head -n 1)
+          [[ -n "$VER" ]] || { echo "::error::Could not derive version from CHANGELOG.md"; exit 1; }
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VER" macos/Packaging/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VER" macos/Packaging/Info.plist
+          echo "PREVIEW_VERSION=$VER" >> "$GITHUB_ENV"
+
       - name: macOS Release GUI smoke & deterministic UI fuzzer
         run: |
           ./tailrtc/scripts/build_mbedtls_min.sh
@@ -128,7 +136,7 @@ jobs:
       - name: Package unsigned dmg + zip + checksums
         run: |
           APP="macos/.build/TailRemote.app"
-          VER=$(defaults read "$PWD/$APP/Contents/Info" CFBundleShortVersionString)
+          VER="${PREVIEW_VERSION:?expected version stamped by earlier step}"
           BASE="TailRemote-${VER}-${ARCH}-preview"
           DIST="macos/dist-unsigned"
           rm -rf "$DIST"; mkdir -p "$DIST"
@@ -168,6 +176,7 @@ jobs:
       - name: Create or update preview release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_REPO: ${{ github.repository }}
           NOTES: |
             ## Community preview: Intel (x86_64) macOS build of TailRemote
 
@@ -190,9 +199,9 @@ jobs:
           printf '%s\n' "$NOTES" > notes.md
           FILES=$(find preview-artifacts -type f \( -name '*-preview.dmg' -o -name '*-preview.zip' -o -name 'SHA256SUMS-*.txt' \) | sort)
           echo "$FILES"
-          if gh release view "$PREVIEW_TAG" >/dev/null 2>&1; then
-            gh release edit "$PREVIEW_TAG" --title "macOS x86_64 community preview (unsigned)" --notes-file notes.md
-            gh release upload "$PREVIEW_TAG" --clobber $FILES
+          if gh release view "$PREVIEW_TAG" --repo "$TARGET_REPO" >/dev/null 2>&1; then
+            gh release edit "$PREVIEW_TAG" --repo "$TARGET_REPO" --title "macOS x86_64 community preview (unsigned)" --notes-file notes.md
+            gh release upload "$PREVIEW_TAG" --repo "$TARGET_REPO" --clobber $FILES
           else
-            gh release create "$PREVIEW_TAG" --prerelease --title "macOS x86_64 community preview (unsigned)" --notes-file notes.md $FILES
+            gh release create "$PREVIEW_TAG" --repo "$TARGET_REPO" --prerelease --title "macOS x86_64 community preview (unsigned)" --notes-file notes.md $FILES
           fi

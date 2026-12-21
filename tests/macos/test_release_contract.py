@@ -303,7 +303,9 @@ class MacOSReleaseContractTest(unittest.TestCase):
         build_step = _extract_step_block(yml, "Build and package macOS app")
         self.assertIn("APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}", build_step)
         self.assertIn("run: ./macos/release.sh", build_step)
-        self.assertIn("name: macos-arm64\n          if-no-files-found: error", yml)
+        self.assertIn("arch: [arm64, x86_64]", yml)
+        self.assertIn("ARCH: ${{ matrix.arch }}", yml)
+        self.assertIn("name: macos-${{ matrix.arch }}\n          if-no-files-found: error", yml)
 
 
 if __name__ == "__main__":

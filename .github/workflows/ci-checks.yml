@@ -226,7 +226,7 @@ jobs:
       - name: Cache Mbed TLS (macOS)
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: tailrtc/.deps/mbedtls-min
+          path: tailrtc/.deps/mbedtls-min-${{ runner.arch }}
           key: mbedtls-macos-${{ runner.arch }}-${{ hashFiles('tailrtc/scripts/build_mbedtls_min.sh', 'tailrtc/third_party/mbedtls_tailrtc_config.h', 'tailrtc/third_party/apple_alt/**') }}
 
       - name: Build minimal Mbed TLS 3.6.x

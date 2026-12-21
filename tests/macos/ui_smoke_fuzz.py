@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -16,6 +17,9 @@ from pathlib import Path
 DEFAULT_SEED = 0x5441494C52454D31
 DEFAULT_STEPS = 240
 DEFAULT_TIMEOUT_S = 15.0
+# CI cross-architecture jobs run the binary under Rosetta, which inflates GUI startup
+# several-fold; scale the wall-clock budget instead of weakening the layer/steps contract.
+ROSETTA_TIMEOUT_FACTOR = 4.0
 
 FATAL_STDERR_RE = re.compile(
     r"(NSException|\*\*\* Terminating app|Fatal error:|Assertion failure|"
@@ -38,6 +42,20 @@ def list_crash_reports() -> set[Path]:
             if name.startswith("TailRemote") and (name.endswith(".ips") or name.endswith(".crash")):
                 found.add(p)
     return found
+
+
+def binary_is_emulated(bin_path: Path) -> bool:
+    """True when the binary's slices require translation on this host (e.g. x86_64 on arm64 via Rosetta)."""
+    try:
+        archs = subprocess.run(
+            ["lipo", "-archs", str(bin_path)],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return bool(archs) and platform.machine() not in archs
 
 
 def run_phase(
@@ -112,7 +130,12 @@ def main() -> int:
     )
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="Deterministic 64-bit PRNG seed for L2")
     parser.add_argument("--steps", type=int, default=DEFAULT_STEPS, help="Number of UI fuzz actions for L2")
-    parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S, help="Total timeout budget in seconds")
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=None,
+        help="Total timeout budget in seconds (default: 15, auto-scaled up for Rosetta-emulated binaries)",
+    )
     parser.add_argument(
         "--mode",
         choices=("all", "smoke", "fuzz"),
@@ -132,15 +155,21 @@ def main() -> int:
         return 1
 
     before_crashes = list_crash_reports()
+    timeout_s = ns.timeout
+    if timeout_s is None:
+        timeout_s = DEFAULT_TIMEOUT_S
+        if binary_is_emulated(bin_path):
+            timeout_s *= ROSETTA_TIMEOUT_FACTOR
+            print(f"    binary is translated on this host; timeout budget scaled to {timeout_s:.0f}s")
     total_start = time.monotonic()
-    deadline = total_start + ns.timeout
+    deadline = total_start + timeout_s
 
     tmp_home = Path(tempfile.mkdtemp(prefix="tailremote-ui-test-"))
     try:
         if ns.mode in ("all", "smoke"):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                sys.stderr.write(f"[L1-smoke] TIMEOUT: total budget {ns.timeout:.1f}s exhausted before start\n")
+                sys.stderr.write(f"[L1-smoke] TIMEOUT: total budget {timeout_s:.1f}s exhausted before start\n")
                 return 1
             print(f"==> Layer 1: macOS Release GUI Smoke ({app_path.name})")
             dt = run_phase(
@@ -156,7 +185,7 @@ def main() -> int:
         if ns.mode in ("all", "fuzz"):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                sys.stderr.write(f"[L2-fuzz] TIMEOUT: total budget {ns.timeout:.1f}s exhausted before start\n")
+                sys.stderr.write(f"[L2-fuzz] TIMEOUT: total budget {timeout_s:.1f}s exhausted before start\n")
                 return 1
             print(f"==> Layer 2: macOS Deterministic UI Fuzzer (seed={ns.seed}, steps={ns.steps})")
             dt = run_phase(
@@ -180,8 +209,8 @@ def main() -> int:
         return 1
 
     total_elapsed = time.monotonic() - total_start
-    if total_elapsed > ns.timeout:
-        sys.stderr.write(f"FAIL: total runtime {total_elapsed:.2f}s exceeded {ns.timeout:.1f}s budget\n")
+    if total_elapsed > timeout_s:
+        sys.stderr.write(f"FAIL: total runtime {total_elapsed:.2f}s exceeded {timeout_s:.1f}s budget\n")
         return 1
     print(f"macOS GUI Smoke + Fuzzer PASS (total {total_elapsed:.2f}s, 0 crash reports).")
     return 0

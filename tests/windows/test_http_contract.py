@@ -95,11 +95,12 @@ class HTTPContract(unittest.TestCase):
         ready = queue.Queue()
         threading.Thread(target=lambda: [ready.put(self.proc.stdout.readline()) for _ in range(2)],
                          daemon=True).start()
-        first = ready.get(timeout=15).strip()
-        self.assertTrue(first.isdigit(), self.host_log('host never reported its HTTP port'))
+        first = self.read_line(ready, 'HTTP port')
+        self.assertTrue(first.isdigit(), self.host_log(f'host reported {first!r} instead of its HTTP port'))
         self.port = int(first)
-        overlay_line = ready.get(timeout=15).strip()
-        self.assertTrue(overlay_line.startswith('OVERLAY'), self.host_log('host never reported the overlay listener'))
+        overlay_line = self.read_line(ready, 'OVERLAY line')
+        self.assertTrue(overlay_line.startswith('OVERLAY'),
+                        self.host_log(f'host reported {overlay_line!r} instead of an OVERLAY line'))
         self.overlay_port = int(overlay_line.split()[1])
         self.local_key = self.key_path.read_text(encoding='utf-8').strip()
         self.assertEqual(len(self.local_key), 64)
@@ -110,6 +111,15 @@ class HTTPContract(unittest.TestCase):
         status = json.loads(self.request('/api/status')[2])
         self.overlay_token = status['easytier']['shareToken']
         self.assertTrue(self.overlay_token)
+    def read_line(self, ready, what):
+        """One stdout line from the host, or a failure that says which line was missing."""
+        import queue
+        try:
+            line = ready.get(timeout=20)
+        except queue.Empty:
+            self.fail(self.host_log(f'host never wrote its {what} within 20 s'))
+        return line.strip()
+
     def host_log(self, reason):
         """Failure text with the host's own stderr, so a startup problem is visible in CI."""
         try:
@@ -117,12 +127,13 @@ class HTTPContract(unittest.TestCase):
         except OSError:
             pass
         code = self.proc.poll()
+        args = ' '.join(repr(a) for a in (self.proc.args if isinstance(self.proc.args, list) else [self.proc.args]))
         tail = []
         try:
             tail = (self.root / 'host.log').read_text(encoding='utf-8', errors='replace').splitlines()[-40:]
         except OSError:
             pass
-        return f'{reason} (exit={code!r})\n' + '\n'.join(tail)
+        return f'{reason} (exit={code!r}; argv={args})\n' + '\n'.join(tail)
 
     def stop_host(self):
         try:

@@ -267,6 +267,10 @@ int main() {
         CHECK(isOwnedFirewallRuleName(L"TailRemote"));
         CHECK(isOwnedFirewallRuleName(L"TailRemote (UDP)"));
         CHECK(isOwnedFirewallRuleName(L"tailremote (tcp)"));
+        // Overlay listener + the bundled easytier-core listeners are ours to manage too.
+        CHECK(isOwnedFirewallRuleName(L"TailRemote (Overlay TCP)"));
+        CHECK(isOwnedFirewallRuleName(L"easytier (tcp)"));
+        CHECK(isOwnedFirewallRuleName(L"EasyTier (UDP)"));
         CHECK(!isOwnedFirewallRuleName(L"Block TailRemote"));
         CHECK(!isOwnedFirewallRuleName(L"Corporate Policy"));
         CHECK(!isOwnedFirewallRuleName(L""));

@@ -5,13 +5,13 @@ namespace panel_ui {
 Snapshot model{};
 HWND mainWindow = nullptr;
 HWND hotButton = nullptr;
-ShareTab shareTab = ShareTab::Tailscale;
+ShareTab shareTab = ShareTab::EasyTier;
 std::vector<Control> controls(FirstPeer);
 int hovered = 0, pressedControl = 0, focused = 0;
 int pressedPeerRelay = -1;
 int pressedPeerName = -1;
 static int hoveredPeerName = -1;
-std::wstring copiedPeerDns;
+std::wstring copiedPeerKey;
 bool keyboardFocus = false;
 float tabAnim = 0;
 HWND tooltipHwnd = nullptr;
@@ -22,11 +22,14 @@ std::wstring directQrText;
 int directAddrIndex = 0;
 bool directToggleInFlight = false;
 std::optional<bool> desiredDirectEnabled;
+bool etToggleInFlight = false;
+std::optional<bool> desiredEtEnabled;
+float easyTierToggleAnim = 0.0f;
 float currentCardH = 124.0f, targetCardH = 124.0f;
 float toggleAnim = 0.0f;
 bool userResized = false;
 LARGE_INTEGER animLastQpc{}, animQpcFreq{};
-bool tsCopied = false, directCopied = false, tsAiCopied = false, dirAiCopied = false;
+bool etCopied = false, directCopied = false, etAiCopied = false, dirAiCopied = false;
 bool hasFetched = false;
 std::optional<bool> pending;
 bool discovering = false, stalePeers = false;
@@ -45,8 +48,8 @@ int width = 520, height = 434;
 std::optional<QrCode> qr;
 
 static std::vector<int> focusOrder() {
-    std::vector<int> order{TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, Copy, TsOpenConsole,
-                           TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirCopyBtn, DirResetBtn};
+    std::vector<int> order{TabEasyTier, TabDirect, WinMinBtn, WinCloseBtn, Copy, EtSettingsBtn, EtToggle,
+                           EtCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirCopyBtn, DirResetBtn};
     for (int id = FirstPeer; id < int(controls.size()); ++id) order.push_back(id);
     order.insert(order.end(), {FooterVersion, RemoteUnlock, Login});
     return order;
@@ -121,7 +124,7 @@ static LRESULT onCreate(HWND w) {
     ensureD2D();
     colors();
     shareTab = loadShareTab();
-    currentCardH = (shareTab == ShareTab::Tailscale) ? 120.0f : 72.0f;
+    currentCardH = (shareTab == ShareTab::EasyTier) ? 128.0f : 72.0f;
     targetCardH = currentCardH;
     toggleAnim = model.directEnabled ? 1.0f : 0.0f;
 
@@ -202,7 +205,7 @@ static LRESULT onLeftButtonUp(HWND w, LPARAM b) {
     if (nameIdx >= 0) {
         if (nameIdx == hitPeerName(pt) && size_t(nameIdx) < peers.size() && !peers[nameIdx].url.empty()) {
             copyTextToClipboard(peers[nameIdx].url);
-            copiedPeerDns = peers[nameIdx].dns;
+            copiedPeerKey = peers[nameIdx].ipv4;
             SetTimer(w, 11, 1500, nullptr);
             invalidateControl(FirstPeer + nameIdx);
         }
@@ -419,6 +422,8 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
             DestroyWindow(portWindow);
         if (vddWindow && IsWindow(vddWindow))
             DestroyWindow(vddWindow);
+        if (etWindow && IsWindow(etWindow))
+            DestroyWindow(etWindow);
         if (tooltipHwnd && IsWindow(tooltipHwnd))
             DestroyWindow(tooltipHwnd);
         tooltipHwnd = nullptr;
@@ -482,6 +487,9 @@ int runPanel(HINSTANCE instance, std::wstring_view argStr, int show) {
     wc.lpfnWndProc = vddProc;
     wc.lpszClassName = vddClass;
     RegisterClassW(&wc);
+    wc.lpfnWndProc = etProc;
+    wc.lpszClassName = etClass;
+    RegisterClassW(&wc);
     dpi = GetDpiForSystem();
     readScale();
     int frameX = GetSystemMetricsForDpi(SM_CXFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
@@ -536,13 +544,24 @@ int runPanel(HINSTANCE instance, std::wstring_view argStr, int show) {
             DestroyWindow(vddWindow);
             continue;
         }
+        if (etWindow && (msg.hwnd == etWindow || IsChild(etWindow, msg.hwnd)) &&
+            msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE && !etApplying) {
+            DestroyWindow(etWindow);
+            continue;
+        }
+        if (etWindow && (msg.hwnd == etWindow || IsChild(etWindow, msg.hwnd)) &&
+            msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN && !etApplying) {
+            applyEasyTierFromDialog();
+            continue;
+        }
         if (msg.message == WM_KEYDOWN && msg.wParam == VK_F5) {
             refresh();
             beginDiscovery();
             continue;
         }
         if (!(portWindow && IsDialogMessageW(portWindow, &msg)) &&
-            !(vddWindow && IsDialogMessageW(vddWindow, &msg))) {
+            !(vddWindow && IsDialogMessageW(vddWindow, &msg)) &&
+            !(etWindow && IsDialogMessageW(etWindow, &msg))) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }

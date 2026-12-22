@@ -206,6 +206,15 @@ std::wstring currentDirectQrUrl() {
     return a.shareUrl.empty() ? a.url : a.shareUrl;
 }
 
+// The overlay share/QR URLs come straight from the host (http://<virtual ipv4>:7443/t/<token>).
+std::wstring currentEasyTierShareUrl() {
+    return model.easyTierUrl.empty() ? model.url : model.easyTierUrl;
+}
+
+std::wstring currentEasyTierQrUrl() {
+    return model.easyTierQrUrl.empty() ? currentEasyTierShareUrl() : model.easyTierQrUrl;
+}
+
 void copyTextToClipboard(const std::wstring &text, UINT timerId, UINT durationMs) {
     if (text.empty())
         return;
@@ -220,11 +229,11 @@ void copyTextToClipboard(const std::wstring &text, UINT timerId, UINT durationMs
                 CloseClipboard();
                 if (ok) {
                     if (timerId == 2)
-                        tsCopied = true;
+                        etCopied = true;
                     if (timerId == 4)
                         directCopied = true;
                     if (timerId == 12)
-                        tsAiCopied = true;
+                        etAiCopied = true;
                     if (timerId == 13)
                         dirAiCopied = true;
                     if (timerId) {
@@ -298,7 +307,7 @@ void copyAiPrompt(const std::wstring &context, const std::wstring &rawError, con
     copyTextToClipboard(prompt, timerId, 2000);
 }
 
-void copy() { copyTextToClipboard(model.url, 2); }
+void copy() { copyTextToClipboard(currentEasyTierShareUrl(), 2); }
 
 void pumpDirectToggleQueue() {
     if (directToggleInFlight || !desiredDirectEnabled.has_value())
@@ -327,6 +336,44 @@ void toggleDirectOptimistic(bool next) {
     pumpDirectToggleQueue();
 }
 
+void pumpEasyTierToggleQueue() {
+    if (etToggleInFlight || !desiredEtEnabled.has_value())
+        return;
+    bool target = *desiredEtEnabled;
+    desiredEtEnabled.reset();
+    etToggleInFlight = true;
+    HWND owner = window;
+    std::thread([owner, target] {
+        auto doc = tv::MutJsonDoc::object();
+        doc.root().set("enabled", target);
+        auto err = panel::updateEasyTier(doc.dump());
+        auto *ptr = err ? new std::wstring(*err) : nullptr;
+        if (!PostMessageW(owner, easyTierToggleStepDone, target ? 1 : 0, (LPARAM)ptr))
+            delete ptr;
+    }).detach();
+}
+
+void toggleEasyTierOptimistic(bool next) {
+    model.easyTierEnabled = next;
+    model.easyTierError.clear();
+    desiredEtEnabled = next;
+    if (!next && etWindow)
+        DestroyWindow(etWindow);
+    render();
+    pumpEasyTierToggleQueue();
+}
+
+void sendEasyTierAction(std::string payload) {
+    HWND owner = window;
+    etApplying = true;
+    std::thread([owner, payload = std::move(payload)] {
+        auto err = panel::updateEasyTier(payload);
+        auto *ptr = err ? new std::wstring(*err) : nullptr;
+        if (!PostMessageW(owner, easyTierDone, 0, (LPARAM)ptr))
+            delete ptr;
+    }).detach();
+}
+
 void sendDirectAction(std::string payload) {
     HWND owner = window;
     std::thread([owner, payload = std::move(payload)] {
@@ -341,7 +388,7 @@ void sendDirectAction(std::string payload) {
 void beginDiscovery(bool background) {
     if (discovering || IsIconic(window))
         return;
-    if (background && model.url.empty() && model.directEnabled)
+    if (background && !model.easyTierRunning && model.directEnabled)
         return;
     discovering = true;
     const bool progressive = peers.empty();
@@ -385,11 +432,11 @@ void showPeers(std::optional<std::vector<Peer>> &result, bool complete) {
     if (result && *result != peers) {
         changed = true;
         std::wstring dns = (focused >= FirstPeer && size_t(focused - FirstPeer) < peers.size())
-            ? peers[focused - FirstPeer].dns
+            ? peers[focused - FirstPeer].ipv4
             : L"";
         peers = std::move(*result);
         if (focused >= FirstPeer) {
-            auto peer = std::find_if(peers.begin(), peers.end(), [&](const Peer &p) { return p.dns == dns; });
+            auto peer = std::find_if(peers.begin(), peers.end(), [&](const Peer &p) { return p.ipv4 == dns; });
             focused = peer == peers.end() ? Login : FirstPeer + int(peer - peers.begin());
         }
         if (hovered >= FirstPeer) hovered = 0;
@@ -421,10 +468,10 @@ void connectPeer(size_t i) {
     if (i >= peers.size())
         return;
     const ULONGLONG now = GetTickCount64();
-    if (isPeerConnecting(peers[i].dns))
+    if (isPeerConnecting(peers[i].ipv4))
         return;
     auto armCooldown = [&](ULONGLONG ms) {
-        connectingPeers[peers[i].dns] = GetTickCount64() + ms;
+        connectingPeers[peers[i].ipv4] = GetTickCount64() + ms;
         ULONGLONG nextExpiry = 0;
         const ULONGLONG cur = GetTickCount64();
         for (const auto &kv : connectingPeers) {
@@ -439,7 +486,7 @@ void connectPeer(size_t i) {
         armCooldown(600);
         return;
     }
-    auto url = L"https://" + peers[i].dns + L":7443";
+    auto url = peers[i].url.empty() ? (L"http://" + peers[i].ipv4 + L":7443") : peers[i].url;
     if (openUrl(url, /*appMode=*/true)) {
         armCooldown(3000);
     } else {
@@ -458,7 +505,7 @@ void wakePeerAt(size_t i) {
     peerWakeFeedback.erase(key);
     invalidateControl(FirstPeer + int(i));
 
-    const std::string peerQuery = !peer.id.empty() ? peer.id : (!peer.dns.empty() ? utf8(peer.dns) : peer.mac);
+    const std::string peerQuery = !peer.id.empty() ? peer.id : (!peer.ipv4.empty() ? utf8(peer.ipv4) : peer.mac);
     HWND owner = window;
     std::string lang = model.language;
     std::thread([owner, key, peerQuery, lang] {
@@ -472,9 +519,14 @@ void wakePeerAt(size_t i) {
                 : tv::i18n::toWide(res.via);
             payload->text = tv::i18n::format(tv::i18n::tr(lang, tv::i18n::Key::DeviceWakeSentViaFmt), L"{host}", host);
         } else {
-            const bool noRelay = res.error.find("no online TailRemote peer") != std::string::npos
-                || res.error.find("Not on ") != std::string::npos;
-            payload->text = tv::i18n::tr(lang, noRelay ? tv::i18n::Key::DeviceWakeNoRelay : tv::i18n::Key::DeviceWakeFailed);
+            const bool relayUnavailable = res.code == "wake-relay-unavailable" ||
+                res.error.find("Wake-on-LAN relay is not available") != std::string::npos ||
+                res.error.find("no online TailRemote peer") != std::string::npos;
+            const bool noLocalLan = res.error.find("Not on ") != std::string::npos;
+            payload->text = tv::i18n::tr(
+                lang, relayUnavailable ? tv::i18n::Key::DeviceWakeRelayUnavailable
+                                      : (noLocalLan ? tv::i18n::Key::DeviceWakeNoRelay
+                                                    : tv::i18n::Key::DeviceWakeFailed));
         }
         if (!PostMessageW(owner, wakeDone, 0, reinterpret_cast<LPARAM>(payload.get()))) {
             return;
@@ -533,19 +585,19 @@ void activate(int id) {
         PostMessageW(window, WM_CLOSE, 0, 0);
         return;
     }
-    case TsOpenConsole: {
-        if (!openUrl(L"https://login.tailscale.com/admin/dns")) {
-            MessageBoxW(window, T(tv::i18n::Key::ErrOpenBrowser).c_str(), T(tv::i18n::Key::AppTitle).c_str(),
-                        MB_ICONWARNING);
-        }
+    case EtSettingsBtn: {
+        openEasyTierSettings();
         return;
     }
-    case TsCopyAiBtn: {
-        if (!model.networkError.empty()) {
-            std::wstring st = L"reachable=" + std::wstring(model.reachable ? L"true" : L"false") +
-                              L", directEnabled=" + std::wstring(model.directEnabled ? L"true" : L"false") +
-                              L", directPort=" + std::to_wstring(model.directPort);
-            copyAiPrompt(L"Tailscale host setup", model.networkError, st, 12);
+    case EtCopyAiBtn: {
+        std::wstring err = model.easyTierError;
+        if (!err.empty()) {
+            std::wstring st = L"enabled=" + std::wstring(model.easyTierEnabled ? L"true" : L"false") +
+                              L", running=" + std::wstring(model.easyTierRunning ? L"true" : L"false") +
+                              L", mode=" + model.easyTierMode +
+                              L", address=" + (model.easyTierIpv4.empty() ? L"(none)" : model.easyTierIpv4) +
+                              L", peers=" + std::to_wstring(model.easyTierPeerCount);
+            copyAiPrompt(L"EasyTier overlay setup", err, st, 12);
         }
         return;
     }
@@ -572,20 +624,26 @@ void activate(int id) {
         }
         return;
     }
-    case TabTailscale:
+    case TabEasyTier:
     case TabDirect: {
-        ShareTab next = id == TabDirect ? ShareTab::Direct : ShareTab::Tailscale;
+        ShareTab next = id == TabDirect ? ShareTab::Direct : ShareTab::EasyTier;
         if (shareTab != next) {
             shareTab = next;
             saveShareTab(shareTab);
             if (portWindow)
                 DestroyWindow(portWindow);
+            if (etWindow)
+                DestroyWindow(etWindow);
             render();
         }
         return;
     }
     case DirToggle: {
         toggleDirectOptimistic(!model.directEnabled);
+        return;
+    }
+    case EtToggle: {
+        toggleEasyTierOptimistic(!model.easyTierEnabled);
         return;
     }
     case DirPortPill: {

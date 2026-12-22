@@ -4,7 +4,8 @@
 #include "HttpClient.h"
 #include "I18n.h"
 #include "SettingsStore.h"
-#include "Tailnet.h"
+#include "EasyTier.h"
+#include "Preferences.h"
 #include "WakeOnLAN.h"
 #include <windows.h>
 #include <shellapi.h>
@@ -16,6 +17,9 @@ namespace tv {
 namespace {
 using cli::fail;
 using cli::fetchStatus;
+
+// Defined below; needed by `easytier mtu`.
+std::optional<int> parseIntStrict(std::string_view s);
 
 std::string utf8(const std::wstring& w) {
     if (w.empty()) return {};
@@ -79,15 +83,25 @@ HttpResult localApi(const wchar_t* method, const wchar_t* path, const std::strin
 
 void printHelp() {
     std::fputs(
-        "TailRemote - Remote desktop over Tailscale\n"
+        "TailRemote - Remote desktop over your own EasyTier overlay\n"
         "\n"
         "Usage:\n"
         "  tailremote                         Open the TailRemote desktop window\n"
         "  tailremote start [--headless]      Launch host in background and wait until ready\n"
         "  tailremote stop                    Stop the running TailRemote host\n"
-        "  tailremote status                  Show host status, URL, displays, and online peers\n"
-        "  tailremote url                     Print this device's HTTPS remote desktop URL\n"
+        "  tailremote status                  Show host status, URL, displays, and EasyTier peers\n"
+        "  tailremote url                     Print this device's remote desktop URL\n"
         "  tailremote update                  Check for updates and install if available\n"
+        "  tailremote easytier status         Show the EasyTier overlay (mode, address, peers)\n"
+        "  tailremote easytier on|off         Start or stop the bundled EasyTier overlay\n"
+        "  tailremote easytier server <url>   Config-server mode: udp|tcp|ws|wss://host:port[/<token>]\n"
+        "  tailremote easytier network <name> Manual mode: EasyTier network name\n"
+        "  tailremote easytier node <h:p>...  Manual mode: node endpoints (replaces the list)\n"
+        "  tailremote easytier ip <ipv4>      Manual mode: virtual address (empty = automatic)\n"
+        "  tailremote easytier subnet <cidr>  Manual mode: network range (default 10.126.126.0/24)\n"
+        "  tailremote easytier hostname <n>   Hostname announced to the EasyTier network\n"
+        "  tailremote easytier mtu <n>        EasyTier MTU (576-1500, 0 = default)\n"
+        "                                     The network secret is set in the TailRemote panel.\n"
         "  tailremote direct on [--port N]    Enable Direct Network (LAN / VPN) listener\n"
         "  tailremote direct off              Disable Direct Network listener\n"
         "  tailremote direct rotate-token     Generate a new Direct Network passcode\n"
@@ -102,6 +116,75 @@ void printHelp() {
     std::fflush(stdout);
 }
 
+// Prints the EasyTier part of a status document (implemented in CliStatus.cpp,
+// shared with `tailremote status`).
+
+int runEasyTier(const std::vector<std::string>& args) {
+    if (args.size() < 3) {
+        return fail("Usage: tailremote easytier <status|on|off|server <url>|network <name>|node <h:p>|ip <ipv4>|subnet <cidr>|hostname <n>|mtu <n>>");
+    }
+    const std::string& action = args[2];
+    if (action == "status") {
+        auto status = fetchStatus();
+        if (!status) return fail("TailRemote is not running. Run `tailremote start` first.");
+        cli::printEasyTierSection(status->root());
+        std::fflush(stdout);
+        return 0;
+    }
+    auto payloadDoc = MutJsonDoc::object();
+    auto oneValue = [&](const char* field) -> int {
+        if (args.size() < 4) return fail("Missing value after `" + action + "`.");
+        payloadDoc.root().set(field, args[3]);
+        return 0;
+    };
+    if (action == "on") {
+        payloadDoc.root().set("enabled", true);
+    } else if (action == "off") {
+        payloadDoc.root().set("enabled", false);
+    } else if (action == "server") {
+        payloadDoc.root().set("mode", "configServer");
+        if (oneValue("configServerUrl") != 0) return 1;
+    } else if (action == "network") {
+        payloadDoc.root().set("mode", "manual");
+        if (oneValue("networkName") != 0) return 1;
+    } else if (action == "ip") {
+        if (oneValue("virtualIpv4") != 0) return 1;
+    } else if (action == "subnet") {
+        if (oneValue("subnet") != 0) return 1;
+    } else if (action == "hostname") {
+        if (oneValue("hostname") != 0) return 1;
+    } else if (action == "mtu") {
+        if (args.size() < 4) return fail("Missing MTU after `mtu`.");
+        auto mtu = parseIntStrict(args[3]);
+        if (!mtu) return fail("EasyTier MTU must be an integer between 576 and 1500 (0 = default).");
+        payloadDoc.root().set("mtu", *mtu);
+    } else if (action == "node") {
+        if (args.size() < 4) return fail("Missing EasyTier node address.");
+        auto arr = payloadDoc.root().addArr("peers");
+        for (size_t i = 3; i < args.size(); ++i) arr.push(args[i]);
+    } else {
+        return fail("Unknown easytier subcommand: " + action);
+    }
+
+    auto res = localApi(L"POST", L"/api/easytier/config", payloadDoc.dump(), 15000);
+    if (res.status == 0) {
+        if (isHostNotRunningError(res.winHttpError)) {
+            return fail("TailRemote is not running. Run `tailremote start` first.");
+        }
+        return fail(res.winHttpError == ERROR_WINHTTP_TIMEOUT
+                        ? "Timed out waiting for the TailRemote host to apply EasyTier settings."
+                        : ("Could not communicate with TailRemote host (WinHTTP error " +
+                           std::to_string(res.winHttpError) + ")."));
+    }
+    auto parsed = JsonDoc::parse(res.body);
+    if (res.status != 200 || !parsed.isObject()) {
+        std::string err = parsed.isObject() ? parsed.root().str("error") : "";
+        return fail(err.empty() ? "Could not apply EasyTier settings." : err);
+    }
+    cli::printEasyTierSection(parsed.root());
+    std::fflush(stdout);
+    return 0;
+}
 int runUrl() {
     auto status = fetchStatus();
     if (!status) {
@@ -110,7 +193,7 @@ int runUrl() {
     auto url = status->root().str("url");
     if (url.empty()) {
         auto reason = status->root().str("networkError");
-        return fail(reason.empty() ? "Tailscale HTTPS URL is not ready yet." : reason);
+        return fail(reason.empty() ? "The EasyTier overlay URL is not ready yet." : reason);
     }
     std::fprintf(stdout, "%s\n", url.c_str());
     std::fflush(stdout);
@@ -375,23 +458,9 @@ int runWake(const std::vector<std::string>& args) {
                     "'. Run `tailremote status` while the peer is online first, or pass a MAC address (XX:XX:XX:XX:XX:XX).");
     }
 
-    std::vector<TailnetPeer> onlinePeers;
-    const auto localLans = wol::activeLanInterfaces();
-    bool hasLocalMatch = false;
-    for (const auto& iface : targetInterfaces) {
-        if (wol::matchesSubnet(localLans, iface.subnet, iface.ip)) {
-            hasLocalMatch = true;
-            break;
-        }
-    }
-    if (!hasLocalMatch) {
-        auto ts = readTailnet();
-        if (ts.ok()) {
-            onlinePeers = availableDesktops(ts.net.peers);
-        }
-    }
-
-    auto wr = wol::wakeInterfaces(targetInterfaces, broadcastOverride, onlinePeers, deviceName());
+    // Same-LAN broadcast only: the cross-host WoL relay rode on the removed
+    // tailscale-HTTPS peer hop and is deferred for EasyTier.
+    auto wr = wol::wakeInterfaces(targetInterfaces, broadcastOverride, deviceName());
     if (!wr.ok) {
         return fail(wr.error.empty() ? "Could not send Wake-on-LAN packet." : wr.error);
     }
@@ -434,7 +503,7 @@ bool isCliCommand(const std::vector<std::string>& args) {
     if (args.size() < 2) return false;
     const auto& cmd = args[1];
     return cmd == "start" || cmd == "stop" || cmd == "url" || cmd == "status" ||
-           cmd == "update" || cmd == "direct" || cmd == "display" || cmd == "wake" ||
+           cmd == "update" || cmd == "direct" || cmd == "easytier" || cmd == "display" || cmd == "wake" ||
            cmd == "help" || cmd == "--help" || cmd == "-h";
 }
 
@@ -456,6 +525,7 @@ int runCli(const std::vector<std::string>& args, bool attachConsole) {
     if (cmd == "status") return cli::runStatus();
     if (cmd == "update") return runUpdate();
     if (cmd == "direct") return runDirect(args);
+    if (cmd == "easytier") return runEasyTier(args);
     if (cmd == "display") return runDisplay(args);
     if (cmd == "wake") return runWake(args);
     printHelp();

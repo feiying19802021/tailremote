@@ -130,7 +130,8 @@ add_library(host STATIC
   host/HostRoutes.cpp
   host/HostSessionRoutes.cpp
   host/TailHTTP.cpp
-  host/Tailnet.cpp
+  host/EasyTier.cpp
+  host/EasyTierConfig.cpp
   host/SettingsStore.cpp
   host/HttpClient.cpp
   host/Preferences.cpp
@@ -271,9 +272,9 @@ if(TAILREMOTE_BUILD_TESTS)
   target_include_directories(test_virtual_display_mode PRIVATE host)
   add_test(NAME test_virtual_display_mode COMMAND test_virtual_display_mode)
 
-  add_executable(test_tailnet_serve tests/test_tailnet_serve.cpp host/json/Json.cpp)
-  target_include_directories(test_tailnet_serve PRIVATE host host/json)
-  add_test(NAME test_tailnet_serve COMMAND test_tailnet_serve)
+  add_executable(test_easytier tests/test_easytier.cpp)
+  target_link_libraries(test_easytier PRIVATE host)
+  add_test(NAME test_easytier COMMAND test_easytier)
 
   add_executable(test_browser_select tests/test_browser_select.cpp)
   target_include_directories(test_browser_select PRIVATE panel)
@@ -296,7 +297,7 @@ if(TAILREMOTE_BUILD_TESTS)
   add_test(NAME test_privileged_boundaries COMMAND test_privileged_boundaries)
 
   if(MSVC)
-    foreach(_tv_test test_json test_i18n test_capture_fit test_software_fallback test_software_pipeline test_encoder_async test_transfer_path test_miniqr test_tailopus test_lzma_bcj test_wake_on_lan test_direct_network test_input test_virtual_display_mode test_tailnet_serve test_browser_select test_setup_error test_session_bitrate test_transfer_download test_privileged_boundaries)
+    foreach(_tv_test test_json test_i18n test_capture_fit test_software_fallback test_software_pipeline test_encoder_async test_transfer_path test_miniqr test_tailopus test_lzma_bcj test_wake_on_lan test_direct_network test_input test_virtual_display_mode test_easytier test_browser_select test_setup_error test_session_bitrate test_transfer_download test_privileged_boundaries)
       target_compile_options(${_tv_test} PRIVATE /utf-8)
     endforeach()
   endif()

@@ -15,7 +15,7 @@ extern std::vector<Control> controls;
 extern int hovered, pressedControl, focused;
 extern int pressedPeerRelay;
 extern int pressedPeerName;
-extern std::wstring copiedPeerDns;
+extern std::wstring copiedPeerKey;
 constexpr UINT_PTR kPeerNameTooltipId = 9001;
 extern bool keyboardFocus;
 extern float tabAnim;
@@ -33,11 +33,14 @@ extern std::wstring directQrText;
 extern int directAddrIndex;
 extern bool directToggleInFlight;
 extern std::optional<bool> desiredDirectEnabled;
+extern bool etToggleInFlight;
+extern std::optional<bool> desiredEtEnabled;
+extern float easyTierToggleAnim;
 extern float currentCardH, targetCardH;
 extern float toggleAnim;
 extern bool userResized;
 extern LARGE_INTEGER animLastQpc, animQpcFreq;
-extern bool tsCopied, directCopied, tsAiCopied, dirAiCopied;
+extern bool etCopied, directCopied, etAiCopied, dirAiCopied;
 extern bool hasFetched;
 extern std::optional<bool> pending;
 extern bool discovering, stalePeers;
@@ -57,7 +60,7 @@ struct WakeDonePayload {
 extern tv::FlatMap<std::wstring, bool> wakingPeers;
 extern tv::FlatMap<std::wstring, PeerWakeFeedback> peerWakeFeedback;
 inline std::wstring peerFeedbackKey(const Peer &p) {
-    return !p.dns.empty() ? p.dns : tv::i18n::toWide(p.id);
+    return !p.ipv4.empty() ? p.ipv4 : tv::i18n::toWide(p.id);
 }
 extern int scrollY;
 extern bool busy, settingsBusy, serviceBusy;
@@ -69,6 +72,15 @@ inline HWND &window = mainWindow;
 inline HWND &portWindow = dialogs.portWindow;
 inline HWND &vddWindow = dialogs.vddWindow, &vddStatusLbl = dialogs.vddStatusLbl,
             &vddInstallBtn = dialogs.vddInstallBtn, &vddCancelBtn = dialogs.vddCancelBtn;
+inline HWND &etWindow = dialogs.etWindow, &etModeCombo = dialogs.etModeCombo, &etServerUrlEdit = dialogs.etServerUrlEdit,
+            &etNodesEdit = dialogs.etNodesEdit, &etNameEdit = dialogs.etNameEdit, &etSecretEdit = dialogs.etSecretEdit,
+            &etIpv4Edit = dialogs.etIpv4Edit, &etSubnetEdit = dialogs.etSubnetEdit,
+            &etHostnameEdit = dialogs.etHostnameEdit, &etMtuEdit = dialogs.etMtuEdit,
+            &etApplyBtn = dialogs.etApplyBtn, &etCancelBtn = dialogs.etCancelBtn,
+            &etStatusLabel = dialogs.etStatusLabel;
+inline bool &etApplying = dialogs.etApplying;
+inline std::wstring &etHintText = dialogs.etHintText;
+inline bool &etHintError = dialogs.etHintError;
 inline bool &updateCheckBusy = dialogs.updateCheckBusy, &updateApplyBusy = dialogs.updateApplyBusy;
 inline bool &vddBusy = dialogs.vddBusy, &portApplying = dialogs.portApplying;
 inline auto &fmtRegular = theme.fmtRegular, &fmtMedium = theme.fmtMedium, &fmtSemiBold = theme.fmtSemiBold,
@@ -95,8 +107,9 @@ ShareTab loadShareTab();
 void saveShareTab(ShareTab tab);
 
 // PanelLayout.cpp
-bool isTailscaleHttpsRequired();
-bool isTailscaleUnexpectedError();
+bool isEasyTierNeedsSetup();
+bool isEasyTierUnexpectedError();
+std::wstring easyTierHealthText();
 float desiredCardHeight();
 void fitWindowHeight();
 void layoutDevices();
@@ -115,12 +128,17 @@ void apply(Snapshot next);
 // PanelActions.cpp
 std::wstring currentDirectShareUrl();
 std::wstring currentDirectQrUrl();
+std::wstring currentEasyTierShareUrl();
+std::wstring currentEasyTierQrUrl();
 void copyTextToClipboard(const std::wstring &text, UINT timerId = 0, UINT durationMs = 1600);
 void copyAiPrompt(const std::wstring &context, const std::wstring &rawError, const std::wstring &status,
                   UINT timerId);
 void copy();
 void pumpDirectToggleQueue();
 void toggleDirectOptimistic(bool next);
+void sendEasyTierAction(std::string payload);
+void pumpEasyTierToggleQueue();
+void toggleEasyTierOptimistic(bool next);
 void beginDiscovery(bool background = false);
 void showPeers(std::optional<std::vector<Peer>> &result, bool complete = true);
 bool openUrl(const std::wstring &url, bool appMode = false);

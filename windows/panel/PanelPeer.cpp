@@ -125,7 +125,8 @@ float peerActionButtonWidth(int rowWidthPx) {
 std::wstring peerRelaySubtitle(const Peer &peer, std::string &relayTagOut) {
     std::string region;
     const bool isRelayed = peerRelayInfo(peer, region);
-    relayTagOut = region.empty() ? "DERP" : ("DERP (" + region + ")");
+    // EasyTier names the next hop by hostname instead of a relay region.
+    relayTagOut = region.empty() ? "relay" : ("relay (" + region + ")");
     std::wstring sub;
     if (!stalePeers && peer.viewing) {
         sub = T(tv::i18n::Key::DeviceConnected);
@@ -143,6 +144,10 @@ std::wstring peerRelaySubtitle(const Peer &peer, std::string &relayTagOut) {
     if (isRelayed) {
         if (!sub.empty()) sub += L" \u00B7 ";
         sub += wide(relayTagOut);
+        // EasyTier reports per-peer loss; it only matters once a hop is involved.
+        if (!peer.loss.empty() && peer.loss.find('-') == std::string::npos) {
+            sub += L" \u00B7 " + wide(peer.loss);
+        }
     }
     if (sub.empty()) {
         sub = T(tv::i18n::Key::DeviceOnline);
@@ -155,7 +160,7 @@ RECT peerRelayLinkRect(size_t index) {
         return {};
     if (!peers[index].available || peerIsControlling(peers[index]))
         return {};
-    if (!copiedPeerDns.empty() && copiedPeerDns == peers[index].dns)
+    if (!copiedPeerKey.empty() && copiedPeerKey == peers[index].ipv4)
         return {};
     std::string region;
     if (!peerRelayInfo(peers[index], region))

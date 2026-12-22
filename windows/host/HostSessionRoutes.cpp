@@ -61,12 +61,13 @@ RECT resolveDisplayBounds(const std::string& displayId) {
 }
 } // namespace
 
-void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
+void registerSessionRoutes(http::Server& srv, ListenerMode mode, HostState& state) {
     auto& test = state.test;
     auto& local = state.local;
     auto& available = state.available;
     auto& mutex = state.mutex;
-    auto& net = state.net;
+    auto& overlay = state.overlay;
+    auto& easyCfg = state.easyCfg;
     auto& rtc = state.rtc;
     auto& transfer = state.transfer;
     auto& sessions = state.sessions;
@@ -74,7 +75,9 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
     auto& lastSessionError = state.lastSessionError;
     auto& lastSessionErrorAtMs = state.lastSessionErrorAtMs;
     auto& idleSince = state.idleSince;
-    auto ownerOf = [isDirect](const Req& r) { return isDirect ? directPeerIP(r) : peerIP(r); };
+    const bool isDirect = mode == ListenerMode::Direct;
+    const bool isLocal = mode == ListenerMode::Local;
+    auto ownerOf = [](const Req& r) { return socketPeerIP(r); };
     auto control = [&, ownerOf](const Req& r, Res& res){
         std::vector<std::shared_ptr<Session>> kicked;
         bool active = false;
@@ -104,8 +107,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
     };
     srv.Get("/api/control-state", control);
     srv.Post("/api/control-state", control);
-    srv.Post("/api/offer", [&, isDirect, ownerOf](const Req& r, Res& res){
-        if (!isDirect && !test && local(r)) return replyError(res, "Open TailRemote from another tailnet device", 403);
+    srv.Post("/api/offer", [&, isDirect, isLocal, ownerOf](const Req& r, Res& res){
+        if (isLocal && !test) return replyError(res, "Open TailRemote from another device", 403);
         if (!test) wakeDisplay();
         auto offerDoc = parseBody(r.body);
         if (!offerDoc) return replyError(res, "Invalid JSON body", 400);
@@ -116,7 +119,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         if (!parseFrameRate(offer["fps"], fps, &parseErr) || !parseBitrateLimit(offer, cap, &parseErr))
             return replyError(res, parseErr, 400);
 
-        std::string ip, dns, key, idErr;
+        std::string ip, peerIp, key, idErr;
+        std::vector<std::string> overlayCidrs;
         if (!generateId(key, &idErr)) return replyError(res, idErr, 400);
         auto owner = ownerOf(r);
         if (!offer["displayID"].isString()) return replyError(res, "Missing displayID", 400);
@@ -153,12 +157,17 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
                 ip = resolveDirectHostIP(r.get_header_value("Host"), owner);
                 if (ip.empty()) return replyError(res, "No active IPv4 interface available for Direct Network.", 500);
             } else {
-                ip = net.ip;
-                if (ip.empty()) return replyError(res, "No Tailscale IPv4 address", 400);
+                ip = overlay.ip;
+                if (ip.empty()) return replyError(res, "No EasyTier IPv4 address", 400);
                 if (!test) {
-                    for (const auto& peer : net.peers) for (const auto& address : peer.ips)
-                        if (address == owner) dns = peer.dns;
+                    for (const auto& peer : overlay.peers)
+                        if (peer.ipv4 == owner) { peerIp = peer.ipv4; break; }
                 }
+                // Install the allowlist before enabling overlay_only: the SDP host
+                // candidate is this node's EasyTier address and only EasyTier traffic
+                // is accepted on the media socket.
+                overlayCidrs = easytier::allowlistCidrs(easyCfg, overlay, ip);
+                if (overlayCidrs.empty()) return replyError(res, "EasyTier overlay allowlist is empty", 500);
             }
             auto outputs=available();
             auto d=std::find_if(outputs.begin(),outputs.end(),[&](const auto& display){return display.id==displayID;});
@@ -199,7 +208,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             }
             return replyError(res, msg, 400);
         };
-        if (!isDirect && !test && reverseActive(dns, offer.boolean("switchDirection",false))) {
+        if (!isDirect && !test && !peerIp.empty() && reverseActive(peerIp, offer.boolean("switchDirection", false))) {
             std::lock_guard lock(mutex);
             sessions.erase(key);
             auto doc = MutJsonDoc::object();
@@ -231,7 +240,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         const bool hdr = offer.boolean("hdr", false);
         std::string sdp, ansErr;
         if (!session->answer(offer.str("sdp"), ip, offer.boolean("audio",false), sdp, ansErr,
-                             codec, preferred, isDirect, hevcLevel, maxWidth, maxHeight, hdr)) {
+                             codec, preferred, isDirect, hevcLevel, maxWidth, maxHeight, hdr, overlayCidrs)) {
             return failOffer(ansErr.empty() ? "Session offer failed" : ansErr);
         }
         std::vector<std::shared_ptr<Session>> displaced;
@@ -269,19 +278,22 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         std::shared_ptr<Session> session;
         std::string ip;
         std::string networkPath;
+        std::vector<std::string> overlayCidrs;
         bool sessDirect = false;
         {
             std::lock_guard lock(mutex);
             auto i = sessions.find(r.segment);
             if (i == sessions.end() || i->second.owner != ownerOf(r)) return replyError(res, "Session closed", 404);
             session = i->second.session;
-            ip = i->second.hostIP.empty() ? net.ip : i->second.hostIP;
+            ip = i->second.hostIP.empty() ? overlay.ip : i->second.hostIP;
             sessDirect = i->second.direct;
             if (!sessDirect) {
-                for (const auto& peer : net.peers) {
-                    if (std::find(peer.ips.begin(), peer.ips.end(), i->second.owner) != peer.ips.end()) {
-                        if (!peer.curAddr.empty()) networkPath = "direct";
-                        else if (!peer.relay.empty()) networkPath = "relay:" + peer.relay;
+                // Snapshot the allowlist while holding the lock: an ICE restart may
+                // re-offer at any moment and must not read `overlay` unlocked.
+                overlayCidrs = easytier::allowlistCidrs(easyCfg, overlay, ip);
+                for (const auto& peer : overlay.peers) {
+                    if (peer.ipv4 == i->second.owner) {
+                        networkPath = peer.networkPath;
                         break;
                     }
                 }
@@ -352,7 +364,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             if (!bodyDoc) return replyError(res, "Invalid JSON body", 400);
             if (!bodyDoc["sdp"].isString()) return replyError(res, "Missing sdp", 400);
             std::string sdp, ansErr;
-            if (!session->answer(bodyDoc.root().str("sdp"), ip, true, sdp, ansErr, "", "", sessDirect)) {
+            if (!session->answer(bodyDoc.root().str("sdp"), ip, true, sdp, ansErr, "", "", sessDirect, 0, 0, 0,
+                                 false, overlayCidrs)) {
                 return replyError(res, ansErr, 400);
             }
             auto outDoc = MutJsonDoc::object();

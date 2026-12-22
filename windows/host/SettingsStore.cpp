@@ -599,6 +599,129 @@ void removeLocalKey(std::string_view expectedKey, const std::wstring& pathOverri
     DeleteFileW(path.c_str());
 }
 
+namespace {
+// Atomic exclusive-temp write used by the private sidecar files that live beside
+// settings.json (local.key is written by its own path because it accepts an override).
+bool writePrivateFile(const std::wstring& dir, const std::wstring& path, std::string_view payload,
+                      std::string* err) {
+    if (path.empty() || dir.empty()) {
+        if (err) *err = "Could not resolve protected file path";
+        return false;
+    }
+    if (isPathReparsePoint(dir) || isPathReparsePoint(path)) {
+        if (err) *err = "Invalid protected file path";
+        return false;
+    }
+    if (!createPrivateDirectory(dir) || !ensurePrivateMachineDirAcl(dir, path, true)) {
+        if (err) *err = "Could not secure protected file directory";
+        return false;
+    }
+    std::wstring tmp;
+    HANDLE f = INVALID_HANDLE_VALUE;
+    static std::atomic<uint64_t> blobTmpSeq{0};
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        const uint64_t seq = blobTmpSeq.fetch_add(1, std::memory_order_relaxed);
+        tmp = path + L"." + std::to_wstring(GetCurrentProcessId()) + L"." +
+              std::to_wstring(GetCurrentThreadId()) + L"." + std::to_wstring(seq) + L".tmp";
+        f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (f != INVALID_HANDLE_VALUE) break;
+        if (GetLastError() != ERROR_FILE_EXISTS) break;
+    }
+    if (f == INVALID_HANDLE_VALUE) {
+        if (err) *err = "Could not create temporary protected file";
+        return false;
+    }
+    {
+        BY_HANDLE_FILE_INFORMATION info{};
+        if (!GetFileInformationByHandle(f, &info) ||
+            (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) {
+            CloseHandle(f);
+            fs::removePath(tmp);
+            if (err) *err = "Invalid temporary protected file";
+            return false;
+        }
+        size_t done = 0;
+        bool ok = true;
+        while (done < payload.size()) {
+            DWORD written = 0;
+            DWORD want = static_cast<DWORD>(std::min<size_t>(payload.size() - done, 1024u * 1024u));
+            if (!WriteFile(f, payload.data() + done, want, &written, nullptr) || written == 0) {
+                ok = false;
+                break;
+            }
+            done += written;
+        }
+        if (ok) FlushFileBuffers(f);
+        CloseHandle(f);
+        if (!ok) {
+            fs::removePath(tmp);
+            if (err) *err = "Could not write protected file";
+            return false;
+        }
+    }
+    if (isPathReparsePoint(path)) {
+        fs::removePath(tmp);
+        if (err) *err = "Invalid protected file path";
+        return false;
+    }
+    if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        fs::removePath(tmp);
+        if (err) *err = "Could not replace protected file";
+        return false;
+    }
+    if (!securePathHandle(path, false, true)) {
+        if (err) *err = "Could not secure protected file";
+        return false;
+    }
+    return true;
+}
+
+bool isSafeSidecarName(const std::wstring& name) {
+    if (name.empty() || name.size() > 64) return false;
+    for (wchar_t c : name) {
+        const bool ok = (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') ||
+                        (c >= L'0' && c <= L'9') || c == L'.' || c == L'-';
+        if (!ok) return false;
+    }
+    return name.find(L"..") == std::wstring::npos;
+}
+} // namespace
+
+std::wstring protectedFilePath(const std::wstring& fileName) {
+    auto settingsPath = resolveSettingsPath();
+    if (settingsPath.empty() || !isSafeSidecarName(fileName)) return {};
+    return fs::join(fs::parentPath(settingsPath), fileName);
+}
+
+bool writeProtectedFile(const std::wstring& fileName, std::string_view bytes, std::string* err) {
+    const std::wstring path = protectedFilePath(fileName);
+    if (path.empty()) {
+        if (err) *err = "Invalid protected file name";
+        return false;
+    }
+    std::lock_guard lock(gSettingsMutex);
+    return writePrivateFile(fs::parentPath(path), path, bytes, err);
+}
+
+std::string readProtectedFile(const std::wstring& fileName) {
+    const std::wstring path = protectedFilePath(fileName);
+    if (path.empty()) return {};
+    std::lock_guard lock(gSettingsMutex);
+    const std::wstring parent = fs::parentPath(path);
+    if (isPathReparsePoint(parent) || isPathReparsePoint(path)) return {};
+    if (GetFileAttributesW(parent.c_str()) == INVALID_FILE_ATTRIBUTES) return {};
+    if (!ensurePrivateMachineDirAcl(parent, path, true)) return {};
+    return readFileBytes(path);
+}
+
+bool eraseProtectedFile(const std::wstring& fileName) {
+    const std::wstring path = protectedFilePath(fileName);
+    if (path.empty() || isPathReparsePoint(path)) return false;
+    std::lock_guard lock(gSettingsMutex);
+    return DeleteFileW(path.c_str()) != FALSE || GetLastError() == ERROR_FILE_NOT_FOUND;
+}
+
 bool refreshLocalKeyAcl(const std::wstring& pathOverride, bool onlyIfUserChanged) {
     std::lock_guard lock(gSettingsMutex);
     static std::vector<BYTE> lastRefreshedSid;

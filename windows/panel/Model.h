@@ -2,7 +2,7 @@
 #include "HttpClient.h"
 #include "I18n.h"
 #include "SettingsStore.h"
-#include "Tailnet.h"
+#include "Preferences.h"
 #include <windows.h>
 #include "Json.h"
 #include <cstdint>
@@ -13,9 +13,11 @@
 
 namespace panel {
 struct Peer {
-    std::wstring name, dns, url;
+    std::wstring name, ipv4, url;
     std::optional<int> latencyMs;
     std::string networkPath;
+    std::string cost;   // raw EasyTier cost: "p2p" or "relay(<n>)"
+    std::string loss;   // EasyTier packet loss, e.g. "1.5%"
     std::string deviceType = "laptop";
     bool viewing = false;
     std::string id;
@@ -36,6 +38,12 @@ struct Snapshot {
     int directPort = 7444;
     std::wstring directError;
     std::vector<DirectAddress> directAddresses;
+    // EasyTier overlay card (see easytier::writeOverlayStatus).
+    bool easyTierEnabled = false, easyTierRunning = false;
+    std::wstring easyTierCode, easyTierError, easyTierMode, easyTierIpv4, easyTierAutoIpv4, easyTierIpv4Override;
+    std::wstring easyTierNetworkName, easyTierSubnet, easyTierServerUrl, easyTierHostname;
+    std::wstring easyTierUrl, easyTierQrUrl, easyTierVersion, easyTierNodes;
+    int easyTierPeerCount = 0;
     std::string language = tv::i18n::detectSystemLanguage();
     std::string deviceType = tv::deviceType();
     std::string skippedUpdateVersion;
@@ -161,6 +169,31 @@ inline Snapshot fetch(std::optional<bool> setting) {
             });
         });
     }
+    if (auto et = status["easytier"]; et.isObject()) {
+        s.easyTierEnabled = et.boolean("enabled", false);
+        s.easyTierRunning = et.boolean("running", false);
+        s.easyTierCode = wide(et.str("code"));
+        s.easyTierError = wide(et.str("error"));
+        s.easyTierMode = wide(et.str("mode"));
+        s.easyTierIpv4 = wide(et.str("virtualIpv4"));
+        s.easyTierAutoIpv4 = wide(et.str("autoIpv4"));
+        s.easyTierIpv4Override = wide(et.str("ipv4Override"));
+        s.easyTierNetworkName = wide(et.str("networkName"));
+        s.easyTierSubnet = wide(et.str("subnet"));
+        s.easyTierServerUrl = wide(et.str("configServerUrl"));
+        s.easyTierHostname = wide(et.str("hostname"));
+        s.easyTierVersion = wide(et.str("version"));
+        s.easyTierUrl = wide(et.str("url"));
+        s.easyTierQrUrl = wide(et.str("qrUrl"));
+        s.easyTierPeerCount = et.i32("peers", 0);
+        std::wstring nodes;
+        et["configuredPeers"].forEachArray([&](tv::JsonVal node) {
+            if (!node.isString()) return;
+            if (!nodes.empty()) nodes += L"\r\n";
+            nodes += wide(node.str());
+        });
+        s.easyTierNodes = nodes;
+    }
     if (auto u = status["update"]; u.isObject()) {
         s.updateCurrent = u.str("current");
         s.updateState = u.str("state", "idle");
@@ -180,6 +213,14 @@ inline std::optional<std::wstring> updateDirect(const std::string &payload) {
     if (!conn) return L"Host unavailable";
     std::string err;
     if (!request(conn, L"/api/direct", payload, &err))
+        return wide(err.empty() ? "host request failed" : err);
+    return std::nullopt;
+}
+inline std::optional<std::wstring> updateEasyTier(const std::string &payload) {
+    auto conn = tv::http::connectDirect(L"127.0.0.1", apiPort(), 2000, 2000, 3000, 8000);
+    if (!conn) return L"Host unavailable";
+    std::string err;
+    if (!request(conn, L"/api/easytier/config", payload, &err))
         return wide(err.empty() ? "host request failed" : err);
     return std::nullopt;
 }
@@ -246,26 +287,29 @@ inline std::optional<DiscoverResult> discover(bool progressive = false, size_t s
     DiscoverResult out;
     out.complete = complete;
     peersDoc.root().forEachArray([&](tv::JsonVal p) {
-        auto dns = wide(p.str("dns"));
+        auto ipv4 = wide(p.str("ipv4"));
         auto idStr = p.str("id");
-        if (dns.empty() && idStr.empty())
+        if (ipv4.empty() && idStr.empty())
             return;
-        if (!dns.empty() &&
-            dns.find_first_not_of(L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-.") !=
-                dns.npos)
+        // EasyTier peers are addressed by their virtual IPv4 only.
+        if (!ipv4.empty() &&
+            ipv4.find_first_not_of(L"0123456789.") != ipv4.npos)
             return;
         std::optional<int> latencyMs;
         if (auto lat = p["latencyMs"]; lat.isInt()) latencyMs = lat.i32();
         auto urlStr = p.str("url");
-        std::wstring url = urlStr.empty() ? (dns.empty() ? std::wstring() : (L"https://" + dns + L":7443")) : wide(urlStr);
+        std::wstring url = urlStr.empty()
+            ? (ipv4.empty() ? std::wstring() : (L"http://" + ipv4 + L":7443"))
+            : wide(urlStr);
         std::string dtype = p.str("deviceType", "laptop") == "desktop" ? "desktop" : "laptop";
         bool viewing = p.boolean("viewing", false);
         bool available = p.boolean("available", true);
         bool canWake = p.boolean("canWake", false);
         std::string mac = p.str("mac");
         std::string lastSeen = p.str("lastSeen");
-        out.peers.push_back({wide(p.str("name", p.str("dns"))), dns, std::move(url), latencyMs, p.str("networkPath"),
-                             std::move(dtype), viewing, std::move(idStr), available, canWake, std::move(mac), std::move(lastSeen)});
+        out.peers.push_back({wide(p.str("name", p.str("ipv4"))), ipv4, std::move(url), latencyMs, p.str("networkPath"),
+                             p.str("cost"), p.str("loss"), std::move(dtype), viewing, std::move(idStr), available,
+                             canWake, std::move(mac), std::move(lastSeen)});
     });
     return out;
 }
@@ -273,6 +317,7 @@ struct WakeCallResult {
     bool ok = false;
     std::string via;
     std::string error;
+    std::string code;      // stable host code, e.g. "wake-relay-unavailable"
 };
 inline WakeCallResult wakePeer(const std::string &peerKey) {
     WakeCallResult res;
@@ -298,6 +343,7 @@ inline WakeCallResult wakePeer(const std::string &peerKey) {
         return res;
     }
     res.error = doc.isObject() ? doc.root().str("error") : "";
+    if (doc.isObject()) res.code = doc.root().str("code");
     if (res.error.empty()) res.error = "Could not send Wake-on-LAN packet.";
     return res;
 }

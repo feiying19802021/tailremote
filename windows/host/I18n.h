@@ -30,7 +30,7 @@ enum class Key {
     HintStartingHost,
     HintWaitingHost,
     HintScanOrCopy,
-    HintConnectingTailscale,
+    HintConnectingOverlay,
     HintConnectDisplay,
     BtnCopyLink,
     BtnCopied,
@@ -104,9 +104,17 @@ enum class Key {
     InstUninstallDone,
     InstCloseBtn,
 
-    // Tailscale HTTPS guide
-    TailscaleHttpsRequired,
-    TailscaleOpenConsole,
+    // EasyTier overlay card
+    EasyTierNeedsSetup,
+    EasyTierSettingsBtn,
+    EasyTierOff,
+    EasyTierConnecting,
+    EasyTierNoIpv4,
+    EasyTierNoPeers,
+    EasyTierNeedsAdmin,
+    EasyTierConfigureHint,
+    EasyTierSettingsTitle,
+    DeviceWakeRelayUnavailable,
 
     // AI troubleshooting
     AiCopyBtn,
@@ -137,8 +145,34 @@ enum class Key {
     VddFailedTitle,
     VddFailedBodyFmt, // "Could not set up virtual display: {error}"
     AiDirectFailed,
-    AiTailscaleFailed,
+    AiEasyTierFailed,
 
+    // EasyTier settings dialog and health detail strings (English only).
+    EasyTierNotRunning,
+    EasyTierStartFailed,
+    EasyTierMissingComponents,
+    EasyTierNoRpc,
+    EasyTierStartBtn,
+    EasyTierStopBtn,
+    EasyTierModeLabel,
+    EasyTierModeServer,
+    EasyTierModeManual,
+    EasyTierServerUrlLabel,
+    EasyTierServerUrlHint,
+    EasyTierNodesLabel,
+    EasyTierNodesHint,
+    EasyTierNetworkNameLabel,
+    EasyTierNetworkSecretLabel,
+    EasyTierSecretHint,
+    EasyTierAddressLabel,
+    EasyTierAddressHint,
+    EasyTierSubnetLabel,
+    EasyTierHostnameLabel,
+    EasyTierMtuLabel,
+    EasyTierStatusOffline,
+    EasyTierStatusHint,
+    EasyTierApplyBtn,
+    EasyTierCancelBtn,
     Count
 };
 

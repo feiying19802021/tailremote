@@ -3,7 +3,7 @@
 #include "media/DesktopSync.h"
 #include "Firewall.h"
 #include "SettingsStore.h"
-#include "Tailnet.h"
+#include "Preferences.h"
 #include "ProtectedFs.h"
 #include "WinFs.h"
 #include <objbase.h>

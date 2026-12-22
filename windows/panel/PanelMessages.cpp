@@ -9,7 +9,7 @@ LRESULT handlePanelTimer(HWND w, UINT_PTR timer) {
     if (timer == 3)
         beginDiscovery(true);
     if (timer == 2) {
-        tsCopied = false;
+        etCopied = false;
         KillTimer(w, 2);
         render();
     }
@@ -19,7 +19,7 @@ LRESULT handlePanelTimer(HWND w, UINT_PTR timer) {
         render();
     }
     if (timer == 12) {
-        tsAiCopied = false;
+        etAiCopied = false;
         KillTimer(w, 12);
         render();
     }
@@ -30,7 +30,7 @@ LRESULT handlePanelTimer(HWND w, UINT_PTR timer) {
     }
     if (timer == 11) {
         KillTimer(w, 11);
-        copiedPeerDns.clear();
+        copiedPeerKey.clear();
         for (int id = FirstPeer; id < int(controls.size()); ++id)
             invalidateControl(id);
     }
@@ -96,12 +96,15 @@ LRESULT handlePanelTimer(HWND w, UINT_PTR timer) {
         const float alphaH = 1.0f - std::exp(float(-dtSec * 22.0));
         const float alphaT = 1.0f - std::exp(float(-dtSec * 26.0));
         float targetT = model.directEnabled ? 1.0f : 0.0f;
+        const float targetEt = model.easyTierEnabled ? 1.0f : 0.0f;
         float dh = targetCardH - currentCardH;
         float dt = targetT - toggleAnim;
+        float det = targetEt - easyTierToggleAnim;
         bool doneH = std::fabs(dh) < 0.5f;
-        bool doneT = std::fabs(dt) < 0.01f;
+        bool doneT = std::fabs(dt) < 0.01f && std::fabs(det) < 0.01f;
         currentCardH = doneH ? targetCardH : (currentCardH + dh * alphaH);
-        toggleAnim = doneT ? targetT : (toggleAnim + dt * alphaT);
+        toggleAnim = std::fabs(dt) < 0.01f ? targetT : (toggleAnim + dt * alphaT);
+        easyTierToggleAnim = std::fabs(det) < 0.01f ? targetEt : (easyTierToggleAnim + det * alphaT);
 
         float tabTarget = shareTab == ShareTab::Direct ? 1.f : 0.f;
         bool doneTab = std::fabs(tabTarget - tabAnim) < .01f;
@@ -192,7 +195,7 @@ LRESULT handlePanelAppMessage(HWND w, UINT msg, WPARAM a, LPARAM b) {
         if (b) {
             std::unique_ptr<std::wstring> dns(reinterpret_cast<std::wstring *>(b));
             for (size_t i = 0; i < peers.size(); ++i) {
-                if (peers[i].dns == *dns) {
+                if (peers[i].ipv4 == *dns) {
                     activate(FirstPeer + int(i));
                     break;
                 }
@@ -338,6 +341,43 @@ LRESULT handlePanelAppMessage(HWND w, UINT msg, WPARAM a, LPARAM b) {
             MessageBoxW(window, err->c_str(), T(tv::i18n::Key::AppTitle).c_str(), MB_ICONWARNING);
         }
         refresh();
+        return 0;
+    }
+    case easyTierToggleStepDone: {
+        std::unique_ptr<std::wstring> err((std::wstring *)b);
+        etToggleInFlight = false;
+        if (!window || !IsWindow(w))
+            return 0;
+        if (err && !err->empty()) {
+            model.easyTierError = *err;
+            render();
+        }
+        if (desiredEtEnabled.has_value())
+            pumpEasyTierToggleQueue();
+        else
+            refresh();
+        return 0;
+    }
+    case easyTierDone: {
+        std::unique_ptr<std::wstring> err((std::wstring *)b);
+        etApplying = false;
+        if (!window || !IsWindow(w))
+            return 0;
+        if (etWindow && IsWindow(etWindow)) {
+            if (err && !err->empty()) {
+                etHintText = *err;
+                etHintError = true;
+                SetWindowTextW(etStatusLabel, etHintText.c_str());
+                EnableWindow(etApplyBtn, TRUE);
+                InvalidateRect(etWindow, nullptr, FALSE);
+            } else {
+                DestroyWindow(etWindow);
+            }
+        } else if (err && !err->empty()) {
+            MessageBoxW(window, err->c_str(), T(tv::i18n::Key::AppTitle).c_str(), MB_ICONWARNING);
+        }
+        refresh();
+        beginDiscovery();
         return 0;
     }
     case serviceDone: {

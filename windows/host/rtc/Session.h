@@ -60,7 +60,7 @@ public:
                 std::string& sdpOut, std::string& errOut,
                 const std::string& codec = "", const std::string& preferredCodec = "",
                 bool direct = false, int hevcLevel = 0, int maxWidth = 0, int maxHeight = 0,
-                bool hdr = false);
+                bool hdr = false, const std::vector<std::string>& overlayCidrs = {});
     std::shared_ptr<StreamStats> stats = std::make_shared<StreamStats>();
     SessionDiag diagnostics() const;
     bool expired() const;

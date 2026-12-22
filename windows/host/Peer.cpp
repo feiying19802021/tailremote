@@ -1,13 +1,16 @@
+#include "EasyTier.h"
 #include "HttpClient.h"
 #include "SmallContainers.h"
-#include "Tailnet.h"
+#include "WakeOnLAN.h"
 #include <windows.h>
 #include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <functional>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <thread>
 namespace tv {
 namespace {
@@ -15,38 +18,37 @@ const tv::http::Session& sharedSession() {
     static const tv::http::Session session(true, 1500, 1500, 2000, 2000);
     return session;
 }
-bool validDns(const std::string& dns) {
-    return !dns.empty() &&
-           dns.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") == std::string::npos;
+// Peers are addressed by their EasyTier virtual IPv4 only; no DNS names, no TLS.
+bool validIPv4(const std::string& ip) {
+    uint32_t addr = 0;
+    return wol::parseIPv4(ip, addr);
 }
-JsonDoc requestOnConnection(const tv::http::Connection& connect, const std::wstring& host, const wchar_t* path, bool post) {
-    auto origin = L"Origin: https://" + host + L":7443\r\n";
+std::string peerAuthority(const std::string& ipv4) {
+    return ipv4 + ":" + std::to_string(easytier::kOverlayPort);
+}
+JsonDoc requestOnConnection(const tv::http::Connection& connect, const std::string& ipv4,
+                            const wchar_t* path, bool post) {
+    const std::string origin = "Origin: http://" + peerAuthority(ipv4) + "\r\n";
     tv::http::RequestOptions opts;
     opts.method = post ? L"POST" : L"GET";
     opts.path = path;
     opts.headers = post ? origin.c_str() : nullptr;
-    opts.secure = true;
+    opts.secure = false;
     opts.maxBytes = 32768;
     auto resp = connect.send(opts);
     if (!resp.transportOk || resp.truncated || resp.status != 200) return {};
     return JsonDoc::parse(resp.body);
 }
-JsonDoc request(const std::string& dns, const wchar_t* path, bool post) {
-    if (!validDns(dns)) return {};
+JsonDoc request(const std::string& ipv4, const wchar_t* path, bool post) {
+    if (!validIPv4(ipv4)) return {};
     const auto& session = sharedSession();
     if (!session) return {};
-    std::wstring name(dns.begin(), dns.end());
-    auto connect = session.connect(name.c_str(), 7443);
+    const auto host = std::wstring(ipv4.begin(), ipv4.end());
+    auto connect = session.connect(host.c_str(), easytier::kOverlayPort);
     if (!connect) return {};
-    return requestOnConnection(connect, name, path, post);
+    return requestOnConnection(connect, ipv4, path, post);
 }
-bool isDesktopOs(const std::string& os) {
-    std::string low;
-    low.reserve(os.size());
-    for (unsigned char c : os) low.push_back(static_cast<char>(std::tolower(c)));
-    return low == "macos" || low == "windows" || low == "linux";
-}
-void sortPeersByName(std::vector<TailnetPeer>& list) {
+void sortPeersByName(std::vector<OverlayPeer>& list) {
     auto lessIgnoreCase = [](const std::string& a, const std::string& b) {
         const size_t n = std::min(a.size(), b.size());
         for (size_t i = 0; i < n; ++i) {
@@ -56,59 +58,64 @@ void sortPeersByName(std::vector<TailnetPeer>& list) {
         }
         return a.size() < b.size();
     };
-    insertionSort(list.begin(), list.end(), [&](const TailnetPeer& a, const TailnetPeer& b) {
+    insertionSort(list.begin(), list.end(), [&](const OverlayPeer& a, const OverlayPeer& b) {
         if (a.available != b.available) return a.available;
         if (lessIgnoreCase(a.name, b.name)) return true;
         if (lessIgnoreCase(b.name, a.name)) return false;
-        return a.dns < b.dns;
+        return a.ipv4 < b.ipv4;
     });
 }
 }
-std::vector<TailnetPeer> availableDesktops(
-    const std::vector<TailnetPeer>& peers,
-    std::function<void(const std::vector<TailnetPeer>&)> onPartial) {
-    std::vector<TailnetPeer> desktopPeers;
-    desktopPeers.reserve(peers.size());
+// EasyTier does not report a peer operating system, so neighbours are validated by
+// the TailRemote device probe instead of the old OS filter: a peer counts only when
+// `GET http://<ipv4>:7443/api/device` answers with "service":"tailremote".
+std::vector<OverlayPeer> availableOverlayPeers(
+    const std::vector<OverlayPeer>& peers,
+    easytier::Access* access,
+    std::function<void(const std::vector<OverlayPeer>&)> onPartial) {
+    std::vector<OverlayPeer> candidates;
+    candidates.reserve(peers.size());
     for (const auto& p : peers) {
-        if (p.online && isDesktopOs(p.os) && validDns(p.dns)) {
-            desktopPeers.push_back(p);
-        }
+        if (p.online && validIPv4(p.ipv4)) candidates.push_back(p);
     }
 
     const bool streaming = static_cast<bool>(onPartial);
-    auto probePeer = [streaming](const TailnetPeer& peer) -> std::optional<TailnetPeer> {
+    auto probePeer = [streaming](const OverlayPeer& peer) -> std::optional<OverlayPeer> {
         const auto& session = sharedSession();
         if (!session) return std::nullopt;
-        std::wstring name(peer.dns.begin(), peer.dns.end());
-        auto connect = session.connect(name.c_str(), 7443);
+        const auto host = std::wstring(peer.ipv4.begin(), peer.ipv4.end());
+        auto connect = session.connect(host.c_str(), easytier::kOverlayPort);
         if (!connect) return std::nullopt;
         const auto started = std::chrono::steady_clock::now();
-        auto response = requestOnConnection(connect, name, L"/api/device", false);
+        auto response = requestOnConnection(connect, peer.ipv4, L"/api/device", false);
         if (response.isObject() && response.root().str("service") == "tailremote") {
             double elapsedMs = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - started).count();
             bool viewing = response.root().boolean("viewing", false);
-            // On background refreshes, take a warm 1-RTT sample if the first probe paid cold TCP + TLS cost.
+            // On background refreshes, take a warm 1-RTT sample if the first probe paid cold TCP cost.
             if (elapsedMs > 100.0 && !streaming) {
                 const auto warmStarted = std::chrono::steady_clock::now();
-                auto warm = requestOnConnection(connect, name, L"/api/device", false);
+                auto warm = requestOnConnection(connect, peer.ipv4, L"/api/device", false);
                 if (warm.isObject() && warm.root().str("service") == "tailremote") {
                     elapsedMs = std::chrono::duration<double, std::milli>(
                         std::chrono::steady_clock::now() - warmStarted).count();
                     viewing = warm.root().boolean("viewing", viewing);
                 }
             }
-            TailnetPeer out;
-            out.id = peer.id.empty() ? peer.dns : peer.id;
-            out.name = response.root().str("name", peer.dns);
-            out.dns = peer.dns;
-            out.os = peer.os;
-            out.url = "https://" + peer.dns + ":7443";
+            OverlayPeer out;
+            out.id = peer.id.empty() ? peer.ipv4 : peer.id;
+            out.name = response.root().str("name", peer.name);
+            out.ipv4 = peer.ipv4;
+            out.cost = peer.cost;
+            out.lossRate = peer.lossRate;
+            out.tunnelProto = peer.tunnelProto;
+            out.natType = peer.natType;
+            out.url = easytier::overlayBaseURL(peer.ipv4);
             out.deviceType = response.root().str("deviceType", "laptop") == "desktop" ? "desktop" : "laptop";
             out.available = true;
             out.viewing = viewing;
             out.latencyMs = std::max(1, static_cast<int>(std::lround(elapsedMs)));
-            out.networkPath = peer.activeNetworkPath();
+            out.networkPath = peer.networkPath;
             response.root()["lan"].forEachArray([&](JsonVal item) {
                 if (!item.isObject()) return;
                 auto mac = wol::normalizeMac(item.str("mac"));
@@ -124,11 +131,11 @@ std::vector<TailnetPeer> availableDesktops(
         return std::nullopt;
     };
 
-    std::vector<TailnetPeer> found;
+    std::vector<OverlayPeer> found;
     std::mutex foundMutex;
     constexpr size_t kBatch = 16;
-    for (size_t base = 0; base < desktopPeers.size(); base += kBatch) {
-        const size_t count = std::min(kBatch, desktopPeers.size() - base);
+    for (size_t base = 0; base < candidates.size(); base += kBatch) {
+        const size_t count = std::min(kBatch, candidates.size() - base);
         std::vector<std::thread> workers;
         workers.reserve(count);
         struct JoinGuard {
@@ -140,10 +147,10 @@ std::vector<TailnetPeer> availableDesktops(
             }
         } joinGuard{workers};
         for (size_t i = 0; i < count; ++i) {
-            const TailnetPeer& peer = desktopPeers[base + i];
+            const OverlayPeer& peer = candidates[base + i];
             workers.emplace_back([&probePeer, &found, &foundMutex, &onPartial, peer]() {
                 if (auto item = probePeer(peer)) {
-                    std::vector<TailnetPeer> snapshot;
+                    std::vector<OverlayPeer> snapshot;
                     {
                         std::lock_guard lock(foundMutex);
                         found.push_back(std::move(*item));
@@ -160,54 +167,54 @@ std::vector<TailnetPeer> availableDesktops(
             if (w.joinable()) w.join();
         }
     }
-    // Re-read Tailscale status once after probing so Active/CurAddr/Relay reflect the fresh traffic.
-    if (!found.empty()) {
-        auto latestRes = readTailnet();
-        if (latestRes.ok()) {
-            FlatMap<std::string, std::string> pathById, pathByDns;
-            for (const auto& node : latestRes.net.peers) {
-                auto path = node.activeNetworkPath();
-                if (path.empty()) continue;
-                if (!node.id.empty()) pathById[node.id] = path;
-                if (!node.dns.empty()) pathByDns[node.dns] = path;
+    // Re-read the EasyTier peer table once after probing so cost/latency reflect the fresh traffic.
+    if (access) {
+        const auto cli = access->query(true);
+        FlatMap<std::string, std::string> pathById, pathByIp;
+        FlatMap<std::string, std::optional<int>> latencyById;
+        for (const auto& node : cli.peers) {
+            auto path = easytier::networkPathForCost(node.cost, node.hostname);
+            if (!node.id.empty()) {
+                if (!path.empty()) pathById[node.id] = path;
+                latencyById[node.id] = easytier::parseLatencyMs(node.latMs);
             }
-            for (auto& p : found) {
-                if (auto it = pathById.find(p.id); it != pathById.end()) {
-                    p.networkPath = it->second;
-                } else if (auto it2 = pathByDns.find(p.dns); it2 != pathByDns.end()) {
-                    p.networkPath = it2->second;
-                }
-            }
+            if (!node.ipv4.empty() && !path.empty()) pathByIp[node.ipv4] = path;
         }
+        for (auto& p : found) {
+            if (auto it = pathById.find(p.id); it != pathById.end()) p.networkPath = it->second;
+            else if (auto it2 = pathByIp.find(p.ipv4); it2 != pathByIp.end()) p.networkPath = it2->second;
+            if (auto lit = latencyById.find(p.id); lit != latencyById.end() && lit->second) p.latencyMs = lit->second;
+        }
+        wol::cacheOnlinePeers(found);
+    } else {
         wol::cacheOnlinePeers(found);
     }
 
-    // Merge offline desktop peers that have a cached WoL MAC so the UI can wake them.
+    // Merge offline peers that have a cached WoL MAC so the UI can wake them.
     auto cached = wol::loadCachedPeers();
     if (!cached.empty()) {
         std::vector<std::string> onlineKeys;
         onlineKeys.reserve(found.size() * 2);
         for (const auto& p : found) {
             if (!p.id.empty()) onlineKeys.push_back(p.id);
-            if (!p.dns.empty()) onlineKeys.push_back(p.dns);
+            if (!p.ipv4.empty()) onlineKeys.push_back(p.ipv4);
         }
         for (const auto& c : cached) {
             if (c.lan.empty()) continue;
             if ((!c.id.empty() && containsValue(onlineKeys, c.id)) ||
-                (!c.dns.empty() && containsValue(onlineKeys, c.dns))) {
+                (!c.ipv4.empty() && containsValue(onlineKeys, c.ipv4))) {
                 continue;
             }
-            TailnetPeer offline;
-            offline.id = c.id.empty() ? c.dns : c.id;
-            offline.name = c.name.empty() ? c.dns : c.name;
-            offline.dns = c.dns;
-            offline.url = c.dns.empty() ? std::string() : ("https://" + c.dns + ":7443");
+            OverlayPeer offline;
+            offline.id = c.id.empty() ? c.ipv4 : c.id;
+            offline.name = c.name.empty() ? c.ipv4 : c.name;
+            offline.ipv4 = c.ipv4;
             offline.deviceType = c.deviceType.empty() ? "laptop" : c.deviceType;
             offline.online = false;
             offline.available = false;
             offline.lan = c.lan;
             for (const auto& p : peers) {
-                if ((!c.id.empty() && p.id == c.id) || (!c.dns.empty() && p.dns == c.dns)) {
+                if ((!c.id.empty() && p.id == c.id) || (!c.ipv4.empty() && p.ipv4 == c.ipv4)) {
                     offline.lastSeen = p.lastSeen;
                     break;
                 }
@@ -218,8 +225,8 @@ std::vector<TailnetPeer> availableDesktops(
     sortPeersByName(found);
     return found;
 }
-bool reverseActive(const std::string& dns,bool switchDirection) {
-    auto result=request(dns,L"/api/control-state",switchDirection);
-    return result.isObject() && result.root().boolean("viewing",false);
+bool reverseActive(const std::string& ipv4, bool switchDirection) {
+    auto result = request(ipv4, L"/api/control-state", switchDirection);
+    return result.isObject() && result.root().boolean("viewing", false);
 }
 }

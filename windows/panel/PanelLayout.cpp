@@ -61,42 +61,62 @@ std::wstring getText(HWND h) {
 
 ShareTab loadShareTab() {
     if (panel::isIsolated())
-        return ShareTab::Tailscale;
+        return ShareTab::EasyTier;
     wchar_t buf[32]{};
     DWORD sz = sizeof buf;
     if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\TailRemote", L"ShareTab", RRF_RT_REG_SZ, nullptr, buf, &sz) ==
             ERROR_SUCCESS &&
         _wcsicmp(buf, L"direct") == 0)
         return ShareTab::Direct;
-    return ShareTab::Tailscale;
+    // "tailscale" was the stored value before the EasyTier transport replaced it;
+    // anything that is not "direct" lands on the overlay tab.
+    return ShareTab::EasyTier;
 }
 
 void saveShareTab(ShareTab tab) {
     if (panel::isIsolated())
         return;
-    const wchar_t *val = tab == ShareTab::Direct ? L"direct" : L"tailscale";
+    const wchar_t *val = tab == ShareTab::Direct ? L"direct" : L"easytier";
     RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\TailRemote", L"ShareTab", REG_SZ, val,
                     DWORD((wcslen(val) + 1) * sizeof(wchar_t)));
 }
 
-
-bool isTailscaleHttpsRequired() {
-    return model.url.empty() && model.networkError.find(L"login.tailscale.com/admin/dns") != std::wstring::npos;
+// Health codes come from the host (see easytier::readOverlay); they map to localized
+// hints instead of the old brittle English error-string comparisons.
+bool isEasyTierNeedsSetup() {
+    return model.url.empty() &&
+           (model.easyTierCode == L"disabled" || model.easyTierCode == L"missingBinaries");
 }
 
-bool isTailscaleUnexpectedError() {
-    if (!model.url.empty() || model.networkError.empty() || isTailscaleHttpsRequired())
+bool isEasyTierUnexpectedError() {
+    if (!model.url.empty() || model.easyTierCode.empty() || isEasyTierNeedsSetup())
         return false;
-    return model.networkError != L"Install Tailscale for Windows" &&
-           model.networkError != L"Connect to Tailscale" &&
-           model.networkError != L"Tailscale is reconnecting...";
+    static const std::wstring known[] = {L"notRunning", L"startFailed", L"needsAdmin", L"noIpv4",
+                                         L"noPeers", L"noRpc"};
+    for (const auto &code : known)
+        if (model.easyTierCode == code)
+            return false;
+    return true;
+}
+
+std::wstring easyTierHealthText() {
+    using tv::i18n::Key;
+    if (model.easyTierCode == L"disabled") return T(Key::EasyTierOff);
+    if (model.easyTierCode == L"missingBinaries") return T(Key::EasyTierMissingComponents);
+    if (model.easyTierCode == L"needsAdmin") return T(Key::EasyTierNeedsAdmin);
+    if (model.easyTierCode == L"noIpv4") return T(Key::EasyTierNoIpv4);
+    if (model.easyTierCode == L"noPeers") return T(Key::EasyTierNoPeers);
+    if (model.easyTierCode == L"notRunning") return T(Key::EasyTierNotRunning);
+    if (model.easyTierCode == L"startFailed") return T(Key::EasyTierStartFailed);
+    if (model.easyTierCode == L"noRpc") return T(Key::EasyTierNoRpc);
+    return model.easyTierError;
 }
 
 float desiredCardHeight() {
-    if (shareTab == ShareTab::Tailscale) {
+    if (shareTab == ShareTab::EasyTier) {
         if (!model.url.empty())
-            return 120.0f;
-        return (isTailscaleHttpsRequired() || isTailscaleUnexpectedError()) ? 114.0f : 72.0f;
+            return 168.0f;
+        return (isEasyTierNeedsSetup() || isEasyTierUnexpectedError()) ? 132.0f : 128.0f;
     }
     if (model.directEnabled)
         return model.directError.empty() ? 182.0f : 224.0f;
@@ -144,7 +164,8 @@ void startCardAnimation() {
         layout();
     }
     float targetT = model.directEnabled ? 1.0f : 0.0f;
-    bool needAnim = std::fabs(tabAnim - (shareTab == ShareTab::Direct ? 1.f : 0.f)) >= 0.01f || std::fabs(targetCardH - currentCardH) >= 0.5f || std::fabs(targetT - toggleAnim) >= 0.01f;
+    const float targetEt = model.easyTierEnabled ? 1.0f : 0.0f;
+    bool needAnim = std::fabs(tabAnim - (shareTab == ShareTab::Direct ? 1.f : 0.f)) >= 0.01f || std::fabs(targetCardH - currentCardH) >= 0.5f || std::fabs(targetT - toggleAnim) >= 0.01f || std::fabs(targetEt - easyTierToggleAnim) >= 0.01f;
     if (window && needAnim) {
         if (animQpcFreq.QuadPart == 0)
             QueryPerformanceFrequency(&animQpcFreq);
@@ -153,6 +174,7 @@ void startCardAnimation() {
     } else {
         currentCardH = targetCardH;
         toggleAnim = targetT;
+        easyTierToggleAnim = targetEt;
         if (window)
             KillTimer(window, 7);
     }
@@ -188,7 +210,7 @@ void layout() {
     height = std::max(380, MulDiv(r.bottom, 9600, dpi * textScale));
     scrollY = std::clamp(scrollY, 0, maxContentScroll());
 
-    // Fixed header: Left status | Center segmented Tailscale/LAN tabs | Right minimize & close
+    // Fixed header: Left status | Center segmented EasyTier/LAN tabs | Right minimize & close
     constexpr int kSegW = 178, kSegH = 26;
     constexpr int statusX = 16;
     int segX = (width - kSegW) / 2;
@@ -196,7 +218,7 @@ void layout() {
     int maxStateW = std::max(68, segX - statusX - 10);
     int statePillW = std::clamp(int(std::ceil(stateTw)) + 34, 68, std::min(compact() ? 104 : 124, maxStateW));
     put(StatusLabel, statusX, 12, statePillW, 25);
-    put(TabTailscale, segX + 2, 13, 86, kSegH - 4);
+    put(TabEasyTier, segX + 2, 13, 86, kSegH - 4);
     put(TabDirect, segX + 90, 13, 86, kSegH - 4);
     put(WinMinBtn, width - 82, 8, 36, 32);
     put(WinCloseBtn, width - 44, 8, 36, 32);
@@ -204,23 +226,28 @@ void layout() {
     // Scrollable middle content (Share This PC + My Devices)
     putScrollable(SectionLabel, 22, 54, width - 44, 20);
 
-    // Tailscale card controls (card x = 20..width-20, h = 120; QR = 88x88 with exact 16dip top/bottom/right)
+    // EasyTier card controls (card x = 20..width-20; QR = 88x88 with exact 16dip top/right).
+    // With a share URL the row under the address carries Copy + settings; without one the
+    // settings button moves up under the address pill.
     int cardTop = 82;
-    int textWidth = width - ((!model.url.empty() && !compact()) ? 226 : 124);
+    const bool etHasUrl = !model.url.empty();
+    int textWidth = width - ((!etHasUrl && !compact()) ? 226 : 124);
     putScrollable(HostLabel, 88, cardTop + 14, textWidth, 21);
     putScrollable(HintLabel, 88, cardTop + 36, textWidth, 18);
-    putScrollable(Copy, 36, cardTop + 69, 116, 34);
+    putScrollable(EtIpv4Pill, 88, cardTop + 58, std::min(220, width - 170), 20);
+    putScrollable(EtToggle, width - 36 - 38, cardTop + 22, 38, 22);
+    putScrollable(Copy, 36, cardTop + 92, 116, 34);
     putScrollable(QR, width - 36 - 88, cardTop + 16, 88, 88);
     {
         float scaleF = float(dpi * textScale) / 9600.0f;
-        int consoleW = std::clamp(
-            int(std::ceil(measureTextWidth(controls[TsOpenConsole].text, fmtSemiBold.Get()) / scaleF)) + 36, 116,
+        int settingsW = std::clamp(
+            int(std::ceil(measureTextWidth(controls[EtSettingsBtn].text, fmtSemiBold.Get()) / scaleF)) + 36, 116,
+            std::max(116, width - 200));
+        putScrollable(EtSettingsBtn, etHasUrl ? 160 : 36, etHasUrl ? cardTop + 94 : cardTop + 86, settingsW, 32);
+        int etAiW = std::clamp(
+            int(std::ceil(measureTextWidth(controls[EtCopyAiBtn].text, fmtSemiBold.Get()) / scaleF)) + 36, 116,
             std::max(116, width - 72));
-        putScrollable(TsOpenConsole, 36, cardTop + 68, consoleW, 32);
-        int tsAiW = std::clamp(
-            int(std::ceil(measureTextWidth(controls[TsCopyAiBtn].text, fmtSemiBold.Get()) / scaleF)) + 36, 116,
-            std::max(116, width - 72));
-        putScrollable(TsCopyAiBtn, 36, cardTop + 68, tsAiW, 32);
+        putScrollable(EtCopyAiBtn, 36, cardTop + 86, etAiW, 32);
     }
 
     // Direct Network inline card controls (top-right toggle pinned at cardTop + 22)
@@ -288,15 +315,16 @@ namespace {
 struct RenderCache {
     bool initialized = false;
     std::string language;
-    std::wstring tailscaleQrUrl;
-    ShareTab shareTab = ShareTab::Tailscale;
-    bool tsActive = false;
+    std::wstring shareQrUrl;
+    ShareTab shareTab = ShareTab::EasyTier;
+    bool etActive = false;
     bool dirActive = false;
     bool directError = false;
     bool directEnabled = false;
+    bool etEnabled = false;
     bool errHint = false;
-    bool httpsReq = false;
-    bool tsUnexpected = false;
+    bool needsSetup = false;
+    bool etUnexpected = false;
     bool footerIcon = false;
     std::string updateState;
     double updateProgress = 0.0;
@@ -305,7 +333,7 @@ struct RenderCache {
     bool remoteUnlock = false;
     bool fastPoll = false;
     size_t peerCount = 0;
-    bool tsAiCopied = false;
+    bool etAiCopied = false;
     bool dirAiCopied = false;
 };
 RenderCache renderCache{};
@@ -339,7 +367,7 @@ void render(bool forceLayout) {
         appliedLanguage = model.language;
         fonts();
         set(SectionLabel, T(tv::i18n::Key::SectionShareThisPc));
-        set(TsOpenConsole, T(tv::i18n::Key::TailscaleOpenConsole));
+        set(EtSettingsBtn, T(tv::i18n::Key::EasyTierSettingsBtn));
         set(PeersTitle, T(tv::i18n::Key::SectionMyDevices));
         set(RemoteUnlock, T(tv::i18n::Key::RemoteUnlockLabel));
         set(Login, T(tv::i18n::Key::LaunchAtLoginLabel));
@@ -347,16 +375,17 @@ void render(bool forceLayout) {
         updateTooltipText(RemoteUnlock, T(tv::i18n::Key::RemoteUnlockTooltip));
         updateTooltipText(DirPortPill, T(tv::i18n::Key::DirectPortTooltip));
         updateTooltipText(DirResetBtn, T(tv::i18n::Key::DirectRotateTooltip));
+        updateTooltipText(EtToggle, T(tv::i18n::Key::EasyTierStartBtn));
         needLayout = true;
     }
 
-    const bool urlChanged = !c.initialized || c.tailscaleQrUrl != model.url;
+    const bool urlChanged = !c.initialized || c.shareQrUrl != model.url;
     if (urlChanged) {
-        if (c.initialized && tsCopied) {
-            tsCopied = false;
+        if (c.initialized && etCopied) {
+            etCopied = false;
             KillTimer(window, 2);
         }
-        c.tailscaleQrUrl = model.url;
+        c.shareQrUrl = model.url;
         qr.reset();
         if (!model.url.empty())
             qr = QrCode::encodeText(utf8(model.url).c_str());
@@ -373,48 +402,58 @@ void render(bool forceLayout) {
     else if (!model.url.empty() && !model.displays)
         hintText = T(tv::i18n::Key::HintConnectDisplay);
     else if (!model.url.empty())
-        hintText = T(tv::i18n::Key::HintScanOrCopy);
-    else if (isTailscaleHttpsRequired())
-        hintText = T(tv::i18n::Key::TailscaleHttpsRequired);
-    else if (isTailscaleUnexpectedError())
-        hintText = T(tv::i18n::Key::AiTailscaleFailed);
-    else if (!model.networkError.empty())
-        hintText = model.networkError;
+        hintText = model.easyTierPeerCount > 0 ? T(tv::i18n::Key::HintScanOrCopy)
+                                               : T(tv::i18n::Key::EasyTierStatusHint);
+    else if (isEasyTierNeedsSetup())
+        hintText = T(tv::i18n::Key::EasyTierConfigureHint);
+    else if (isEasyTierUnexpectedError())
+        hintText = T(tv::i18n::Key::AiEasyTierFailed);
+    else if (!model.easyTierCode.empty())
+        hintText = easyTierHealthText();
+    else if (model.easyTierEnabled)
+        hintText = T(tv::i18n::Key::EasyTierConnecting);
     else
-        hintText = T(tv::i18n::Key::HintConnectingTailscale);
+        hintText = T(tv::i18n::Key::HintConnectingOverlay);
     set(HintLabel, hintText);
 
-    const bool nextErrHint = model.url.empty() && !model.networkError.empty();
+    // The virtual IPv4 pill is the address a browser on another peer dials.
+    const std::wstring etIpv4 = model.easyTierIpv4.empty() ? model.easyTierAutoIpv4 : model.easyTierIpv4;
+    set(EtIpv4Pill, etIpv4);
+
+    const bool nextErrHint = model.url.empty() && (!model.easyTierCode.empty() || isEasyTierUnexpectedError());
     if (nextErrHint != c.errHint) {
         c.errHint = nextErrHint;
         invalidateControl(HintLabel);
     }
 
-    set(Copy, T(tsCopied ? tv::i18n::Key::BtnCopied : tv::i18n::Key::BtnCopyLink));
-    set(TsCopyAiBtn, T(tsAiCopied ? tv::i18n::Key::AiCopiedBtn : tv::i18n::Key::AiCopyBtn));
-    if (tsAiCopied != c.tsAiCopied) {
-        c.tsAiCopied = tsAiCopied;
+    set(Copy, T(etCopied ? tv::i18n::Key::BtnCopied : tv::i18n::Key::BtnCopyLink));
+    set(EtCopyAiBtn, T(etAiCopied ? tv::i18n::Key::AiCopiedBtn : tv::i18n::Key::AiCopyBtn));
+    if (etAiCopied != c.etAiCopied) {
+        c.etAiCopied = etAiCopied;
         needLayout = true;
     }
 
-    const bool showTs = (shareTab == ShareTab::Tailscale);
-    const bool httpsReq = isTailscaleHttpsRequired();
-    const bool tsUnexpected = isTailscaleUnexpectedError();
-    if (httpsReq != c.httpsReq || tsUnexpected != c.tsUnexpected) {
-        c.httpsReq = httpsReq;
-        c.tsUnexpected = tsUnexpected;
+    const bool showEt = (shareTab == ShareTab::EasyTier);
+    const bool needsSetup = isEasyTierNeedsSetup();
+    const bool etUnexpected = isEasyTierUnexpectedError();
+    if (needsSetup != c.needsSetup || etUnexpected != c.etUnexpected) {
+        c.needsSetup = needsSetup;
+        c.etUnexpected = etUnexpected;
         needLayout = true;
     }
-    showIfChanged(HostLabel, showTs);
-    showIfChanged(HintLabel, showTs);
-    showIfChanged(Copy, showTs && !model.url.empty());
-    showIfChanged(QR, showTs && !model.url.empty() && !compact() && qr.has_value());
+    showIfChanged(HostLabel, showEt);
+    showIfChanged(HintLabel, showEt);
+    showIfChanged(EtIpv4Pill, showEt && !etIpv4.empty());
+    showIfChanged(EtToggle, showEt && model.reachable);
+    enableIfChanged(EtToggle, showEt && model.reachable && !etToggleInFlight);
+    showIfChanged(Copy, showEt && !model.url.empty());
+    showIfChanged(QR, showEt && !model.url.empty() && !compact() && qr.has_value());
     enableIfChanged(Copy, !model.url.empty());
     enableIfChanged(QR, !model.url.empty());
-    showIfChanged(TsOpenConsole, showTs && httpsReq);
-    enableIfChanged(TsOpenConsole, showTs && httpsReq);
-    showIfChanged(TsCopyAiBtn, showTs && tsUnexpected);
-    enableIfChanged(TsCopyAiBtn, showTs && tsUnexpected);
+    showIfChanged(EtSettingsBtn, showEt && !(etUnexpected && !model.easyTierError.empty()));
+    enableIfChanged(EtSettingsBtn, showEt && model.reachable);
+    showIfChanged(EtCopyAiBtn, showEt && etUnexpected && !model.easyTierError.empty());
+    enableIfChanged(EtCopyAiBtn, showEt && etUnexpected);
 
     const bool showDirect = (shareTab == ShareTab::Direct);
     const bool showExpanded = showDirect && model.directEnabled;
@@ -477,19 +516,23 @@ void render(bool forceLayout) {
         invalidateControl(DirToggle);
     }
 
-    const bool tsActive = !model.url.empty() && model.networkError.empty();
+    const bool etActive = model.easyTierRunning && !model.easyTierIpv4.empty();
     const bool dirActive = model.directEnabled && model.directError.empty();
-    if (!c.initialized || shareTab != c.shareTab || tsActive != c.tsActive)
-        invalidateControl(TabTailscale);
+    if (model.easyTierEnabled != c.etEnabled) {
+        c.etEnabled = model.easyTierEnabled;
+        invalidateControl(EtToggle);
+    }
+    if (!c.initialized || shareTab != c.shareTab || etActive != c.etActive)
+        invalidateControl(TabEasyTier);
     if (!c.initialized || shareTab != c.shareTab || dirActive != c.dirActive)
         invalidateControl(TabDirect);
     if (shareTab != c.shareTab)
         needLayout = true;
     c.shareTab = shareTab;
-    c.tsActive = tsActive;
+    c.etActive = etActive;
     c.dirActive = dirActive;
 
-    const bool online = tsActive || dirActive;
+    const bool online = etActive || dirActive;
     const std::wstring nextState = !hasFetched         ? T(tv::i18n::Key::StatusStarting)
                                    : !online           ? T(tv::i18n::Key::StatusOffline)
                                    : !model.displays   ? T(tv::i18n::Key::StatusNoDisplay)
@@ -570,7 +613,7 @@ void render(bool forceLayout) {
         invalidateControl(RemoteUnlock);
     }
 
-    const bool wantFastPoll = model.reachable && model.url.empty() && model.networkError.empty();
+    const bool wantFastPoll = model.reachable && model.url.empty() && !model.easyTierRunning;
     if (wantFastPoll != c.fastPoll) {
         c.fastPoll = wantFastPoll;
         SetTimer(window, 1, c.fastPoll ? 300 : 2000, nullptr);
@@ -590,8 +633,11 @@ void apply(Snapshot next) {
     if (directToggleInFlight || desiredDirectEnabled.has_value()) {
         next.directEnabled = desiredDirectEnabled.value_or(model.directEnabled);
     }
-    const bool tsWentOffline = !model.url.empty() && next.url.empty();
-    const bool tsCameOnline = model.url.empty() && !next.url.empty();
+    if (etToggleInFlight || desiredEtEnabled.has_value()) {
+        next.easyTierEnabled = desiredEtEnabled.value_or(model.easyTierEnabled);
+    }
+    const bool etWentOffline = !model.url.empty() && next.url.empty();
+    const bool etCameOnline = model.url.empty() && !next.url.empty();
     if (next.reachable) {
         if (next.updateState == "idle" && !dialogs.updateApplyBusy) {
             dialogs.activeUpdateInfo.reset();
@@ -615,7 +661,7 @@ void apply(Snapshot next) {
     hasFetched = true;
     model = std::move(next);
     render();
-    if (tsWentOffline || tsCameOnline)
+    if (etWentOffline || etCameOnline)
         beginDiscovery();
     if (model.writeFailed)
         MessageBoxW(window, T(tv::i18n::Key::ErrUpdateLogin).c_str(), T(tv::i18n::Key::AppTitle).c_str(),

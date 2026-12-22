@@ -619,4 +619,381 @@ void startUpdateInstall() {
     }).detach();
 }
 
+// --- EasyTier Network Settings Dialog ---
+//
+// Two modes (see EasyTierConfig.h): a config-server URL, or a manual network with
+// node endpoints, name and secret. The secret is write-only here: an empty field keeps
+// whatever the host already stored (DPAPI), and it is never read back from /api/status.
+
+namespace {
+HBRUSH etColorBrush(COLORREF c) {
+    static HBRUSH cached = nullptr;
+    static COLORREF cachedColor = 0;
+    if (!cached || cachedColor != c) {
+        if (cached) DeleteObject(cached);
+        cached = CreateSolidBrush(c);
+        cachedColor = c;
+    }
+    return cached;
+}
+
+COLORREF etFieldColor() { return theme.darkMode ? RGB(32, 35, 42) : RGB(255, 255, 255); }
+
+std::wstring etComboText(HWND combo) {
+    if (!combo) return {};
+    int idx = int(SendMessageW(combo, CB_GETCURSEL, 0, 0));
+    if (idx < 0) return {};
+    wchar_t buf[96]{};
+    if (SendMessageW(combo, CB_GETLBTEXT, idx, LPARAM(buf)) <= 0) return {};
+    return buf;
+}
+
+void paintEasyTierDialog(HWND w) {
+    ensureD2D();
+    PAINTSTRUCT ps{};
+    HDC dc = BeginPaint(w, &ps);
+    RECT cr{};
+    GetClientRect(w, &cr);
+    int cw = std::max(1L, cr.right), ch = std::max(1L, cr.bottom);
+    HDC mem = CreateCompatibleDC(dc);
+    HBITMAP bmp = CreateCompatibleBitmap(dc, cw, ch);
+    auto oldBmp = SelectObject(mem, bmp);
+    if (theme.d2dRT) {
+        RECT lr{0, 0, cw, ch};
+        theme.d2dRT->BindDC(mem, &lr);
+        theme.d2dRT->BeginDraw();
+        theme.d2dRT->SetTransform(D2D1::Matrix3x2F::Identity());
+        theme.d2dRT->Clear(d2dColor(theme.card));
+        auto edgeBr = makeBrush(theme.line, theme.highContrast ? 1.0f : theme.darkMode ? 0.85f : 1.0f);
+        theme.d2dRT->DrawRectangle(D2D1::RectF(0.5f, 0.5f, float(cw) - 0.5f, float(ch) - 0.5f), edgeBr.Get(), 1.0f);
+        float iconSz = pxf(26.0f);
+        drawBrandIcon(pxf(18.0f), pxf(16.0f), iconSz, iconSz);
+        drawText(T(tv::i18n::Key::EasyTierSettingsTitle), theme.fmtHost.Get(), pxf(54.0f), pxf(18.0f),
+                 float(cw) - pxf(74.0f), pxf(24.0f), theme.ink);
+        std::wstring status = model.easyTierIpv4.empty()
+            ? (model.easyTierEnabled ? T(tv::i18n::Key::EasyTierStatusOffline) : T(tv::i18n::Key::EasyTierNeedsSetup))
+            : (L"EasyTier \u00B7 " + model.easyTierIpv4);
+        if (!model.easyTierError.empty() && model.easyTierCode != L"noPeers")
+            status += L" \u00B7 " + easyTierHealthText();
+        drawText(status, theme.fmtSmall.Get(), pxf(18.0f), pxf(46.0f), float(cw) - pxf(36.0f), pxf(18.0f),
+                 dialogs.etHintError ? theme.warnOrange : theme.muted);
+        theme.d2dRT->EndDraw();
+    }
+    BitBlt(dc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, oldBmp);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+    EndPaint(w, &ps);
+}
+
+void drawEtButton(const DRAWITEMSTRUCT &d) {
+    ensureD2D();
+    if (!theme.d2dRT) return;
+    RECT r = d.rcItem;
+    int bw = std::max(1L, r.right - r.left), bh = std::max(1L, r.bottom - r.top);
+    HDC mem = CreateCompatibleDC(d.hDC);
+    HBITMAP bmp = CreateCompatibleBitmap(d.hDC, bw, bh);
+    auto oldBmp = SelectObject(mem, bmp);
+    RECT lr{0, 0, bw, bh};
+    theme.d2dRT->BindDC(mem, &lr);
+    theme.d2dRT->BeginDraw();
+    theme.d2dRT->SetTransform(D2D1::Matrix3x2F::Identity());
+    theme.d2dRT->Clear(d2dColor(theme.card));
+    bool primary = (d.CtlID == EtApplyBtn);
+    bool hot = (d.hwndItem == hotButton);
+    bool pressed = (d.itemState & ODS_SELECTED) != 0;
+    bool enabled = !(d.itemState & ODS_DISABLED);
+    COLORREF fg = !enabled ? theme.muted : primary ? theme.accentText : theme.ink;
+    if (primary && enabled) {
+        COLORREF topC = pressed ? RGB(32, 96, 212) : hot ? RGB(48, 120, 242) : RGB(45, 117, 240);
+        COLORREF botC = pressed ? RGB(40, 106, 224) : hot ? RGB(66, 138, 252) : RGB(58, 130, 246);
+        fillGradientButton(0.0f, 0.0f, float(bw), float(bh), pxf(8.0f), topC, botC, pressed ? 0.08f : 0.16f);
+    } else {
+        COLORREF fill = !enabled ? theme.bg : pressed ? theme.tint : hot ? theme.btnHover : theme.bg;
+        COLORREF edge = !enabled ? theme.line : hot ? theme.muted : theme.line;
+        fillRoundRect(0.0f, 0.0f, float(bw), float(bh), pxf(8.0f), fill, edge, 1.0f, 1.0f);
+    }
+    drawText(getText(d.hwndItem), theme.fmtSemiBold.Get(), 0.0f, 0.0f, float(bw), float(bh), fg,
+             DWRITE_TEXT_ALIGNMENT_CENTER);
+    theme.d2dRT->EndDraw();
+    BitBlt(d.hDC, r.left, r.top, bw, bh, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, oldBmp);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+}
+
+HWND mkEtLabel(HWND w, int id, const std::wstring &text, HINSTANCE inst) {
+    return CreateWindowExW(0, L"STATIC", text.c_str(), WS_CHILD | WS_VISIBLE, 0, 0, 1, 1, w,
+                           (HMENU)(INT_PTR)id, inst, nullptr);
+}
+
+HWND mkEtEdit(HWND w, int id, const std::wstring &value, HINSTANCE inst, bool multiline = false,
+              bool password = false) {
+    DWORD style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER;
+    if (multiline) style |= ES_MULTILINE | ES_AUTOVSCROLL;
+    if (password) style |= ES_PASSWORD;
+    return CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", value.c_str(), style, 0, 0, 1, 1, w,
+                           (HMENU)(INT_PTR)id, inst, nullptr);
+}
+
+bool etServerModeSelected() {
+    if (!dialogs.etModeCombo) return false;
+    return int(SendMessageW(dialogs.etModeCombo, CB_GETCURSEL, 0, 0)) == 0;
+}
+
+void etUpdateFieldEnabled() {
+    const bool server = etServerModeSelected();
+    auto enable = [&](HWND h, bool on) {
+        if (h && IsWindow(h)) EnableWindow(h, on ? TRUE : FALSE);
+    };
+    enable(dialogs.etServerUrlEdit, server);
+    enable(dialogs.etNodesEdit, !server);
+    enable(dialogs.etNameEdit, !server);
+    enable(dialogs.etSecretEdit, !server);
+    enable(dialogs.etIpv4Edit, !server);
+    enable(dialogs.etSubnetEdit, !server);
+    enable(dialogs.etMtuEdit, !server);
+    enable(dialogs.etHostnameEdit, true);
+}
+
+void layoutEtDialogControls(HWND w, int s) {
+    auto dpx = [s](int n) { return MulDiv(n, s * theme.textScale, 9600); };
+    RECT cr{};
+    GetClientRect(w, &cr);
+    const int cw = cr.right, ch = cr.bottom;
+    const int pad = dpx(18), labelH = dpx(15), fieldH = dpx(24), gap = dpx(6);
+    const int fullW = cw - pad * 2;
+    const int halfW = (fullW - dpx(12)) / 2;
+    int y = dpx(70);
+    auto place = [&](HWND h, int x, int row, int width, int height) {
+        if (h && IsWindow(h)) MoveWindow(h, x, y + row, width, height, TRUE);
+    };
+    // Row layout is explicit so the dialog stays readable at every text scale.
+    place(dialogs.etModeLabel, pad, 0, fullW, labelH);
+    place(dialogs.etModeCombo, pad, labelH + gap, dpx(200), fieldH);
+    y += dpx(42);
+    place(dialogs.etStatusLabel, pad, 0, fullW, dpx(16));
+    y += dpx(20);
+    place(dialogs.etServerUrlLabel, pad, 0, fullW, labelH);
+    place(dialogs.etServerUrlEdit, pad, labelH + gap, fullW, fieldH);
+    y += dpx(46);
+    place(dialogs.etNodesLabel, pad, 0, fullW, labelH);
+    place(dialogs.etNodesEdit, pad, labelH + gap, fullW, dpx(58));
+    y += dpx(90);
+    place(dialogs.etNameLabel, pad, 0, halfW, labelH);
+    place(dialogs.etNameEdit, pad, labelH + gap, halfW, fieldH);
+    place(dialogs.etSecretLabel, pad + halfW + dpx(12), 0, halfW, labelH);
+    place(dialogs.etSecretEdit, pad + halfW + dpx(12), labelH + gap, halfW, fieldH);
+    y += dpx(46);
+    place(dialogs.etIpv4Label, pad, 0, halfW, labelH);
+    place(dialogs.etIpv4Edit, pad, labelH + gap, halfW, fieldH);
+    place(dialogs.etSubnetLabel, pad + halfW + dpx(12), 0, halfW, labelH);
+    place(dialogs.etSubnetEdit, pad + halfW + dpx(12), labelH + gap, halfW, fieldH);
+    y += dpx(46);
+    place(dialogs.etHostnameLabel, pad, 0, halfW, labelH);
+    place(dialogs.etHostnameEdit, pad, labelH + gap, halfW, fieldH);
+    place(dialogs.etMtuLabel, pad + halfW + dpx(12), 0, halfW, labelH);
+    place(dialogs.etMtuEdit, pad + halfW + dpx(12), labelH + gap, dpx(80), fieldH);
+    y += dpx(46);
+    const int btnH = dpx(32), applyW = dpx(110), cancelW = dpx(86);
+    const int btnY = std::max(pad, ch - pad - btnH);
+    if (dialogs.etApplyBtn && IsWindow(dialogs.etApplyBtn))
+        MoveWindow(dialogs.etApplyBtn, cw - pad - applyW, btnY, applyW, btnH, TRUE);
+    if (dialogs.etCancelBtn && IsWindow(dialogs.etCancelBtn))
+        MoveWindow(dialogs.etCancelBtn, cw - pad - applyW - dpx(8) - cancelW, btnY, cancelW, btnH, TRUE);
+    InvalidateRect(w, nullptr, TRUE);
+}
+} // namespace
+
+void applyEasyTierFromDialog() {
+    if (!dialogs.etWindow || dialogs.etApplying)
+        return;
+    auto doc = tv::MutJsonDoc::object();
+    auto root = doc.root();
+    const bool serverMode = etServerModeSelected();
+    root.set("mode", serverMode ? "configServer" : "manual");
+    const std::wstring serverUrl = getText(dialogs.etServerUrlEdit);
+    if (!serverUrl.empty())
+        root.set("configServerUrl", utf8(serverUrl));  // empty keeps the stored URL (token hidden)
+    // The node list travels as one text block; the host normalizes `h:p` to `tcp://h:p`.
+    root.set("peers", utf8(getText(dialogs.etNodesEdit)));
+    root.set("networkName", utf8(getText(dialogs.etNameEdit)));
+    const std::wstring secret = getText(dialogs.etSecretEdit);
+    if (!secret.empty())
+        root.set("networkSecret", utf8(secret));  // empty keeps the stored DPAPI secret
+    root.set("virtualIpv4", utf8(getText(dialogs.etIpv4Edit)));
+    root.set("subnet", utf8(getText(dialogs.etSubnetEdit)));
+    root.set("hostname", utf8(getText(dialogs.etHostnameEdit)));
+    const std::wstring mtu = getText(dialogs.etMtuEdit);
+    if (!mtu.empty())
+        root.set("mtu", int(_wtoi(mtu.c_str())));
+    dialogs.etHintError = false;
+    dialogs.etHintText.clear();
+    if (dialogs.etStatusLabel) SetWindowTextW(dialogs.etStatusLabel, L"");
+    if (dialogs.etApplyBtn) EnableWindow(dialogs.etApplyBtn, FALSE);
+    sendEasyTierAction(doc.dump());
+}
+
+LRESULT CALLBACK etProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
+    switch (msg) {
+    case WM_CREATE: {
+        BOOL dark = theme.darkMode ? TRUE : FALSE;
+        DwmSetWindowAttribute(w, 20, &dark, sizeof dark);
+        DWORD corner = 2; // DWMWCP_ROUND
+        DwmSetWindowAttribute(w, 33, &corner, sizeof corner);
+        HINSTANCE inst = GetModuleHandleW(nullptr);
+        auto &d = dialogs;
+        d.etModeLabel = mkEtLabel(w, EtModeLabel, T(tv::i18n::Key::EasyTierModeLabel), inst);
+        d.etModeCombo = CreateWindowExW(WS_EX_CLIENTEDGE, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP |
+                                                             CBS_DROPDOWNLIST | CBS_HASSTRINGS,
+                                        0, 0, 1, 1, w, (HMENU)(INT_PTR)EtModeCombo, inst, nullptr);
+        SendMessageW(d.etModeCombo, CB_ADDSTRING, 0, LPARAM(T(tv::i18n::Key::EasyTierModeServer).c_str()));
+        SendMessageW(d.etModeCombo, CB_ADDSTRING, 0, LPARAM(T(tv::i18n::Key::EasyTierModeManual).c_str()));
+        SendMessageW(d.etModeCombo, CB_SETCURSEL, model.easyTierMode == L"configServer" ? 0 : 1, 0);
+        d.etStatusLabel = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE, 0, 0, 1, 1, w, nullptr, inst, nullptr);
+        d.etServerUrlLabel = mkEtLabel(w, EtServerUrlLabel, T(tv::i18n::Key::EasyTierServerUrlLabel), inst);
+        // The status copy is redacted (the token lives only in the DPAPI sidecar), so an
+        // already-stored URL is not echoed back: an empty field keeps what is stored.
+        const bool storedUrl = model.easyTierServerUrl.find(L"***") != std::wstring::npos;
+        d.etServerUrlEdit = mkEtEdit(w, EtServerUrlEdit, storedUrl ? L"" : model.easyTierServerUrl, inst);
+        SendMessageW(d.etServerUrlEdit, EM_SETCUEBANNER, TRUE,
+                     LPARAM(storedUrl ? model.easyTierServerUrl.c_str()
+                                      : T(tv::i18n::Key::EasyTierServerUrlHint).c_str()));
+        d.etNodesLabel = mkEtLabel(w, EtNodesLabel, T(tv::i18n::Key::EasyTierNodesLabel), inst);
+        d.etNodesEdit = mkEtEdit(w, EtNodesEdit, model.easyTierNodes, inst, true);
+        SendMessageW(d.etNodesEdit, EM_SETCUEBANNER, TRUE, LPARAM(T(tv::i18n::Key::EasyTierNodesHint).c_str()));
+        d.etNameLabel = mkEtLabel(w, EtNameLabel, T(tv::i18n::Key::EasyTierNetworkNameLabel), inst);
+        d.etNameEdit = mkEtEdit(w, EtNameEdit, model.easyTierNetworkName, inst);
+        d.etSecretLabel = mkEtLabel(w, EtSecretLabel, T(tv::i18n::Key::EasyTierNetworkSecretLabel), inst);
+        d.etSecretEdit = mkEtEdit(w, EtSecretEdit, L"", inst, false, true);
+        SendMessageW(d.etSecretEdit, EM_SETCUEBANNER, TRUE,
+                     LPARAM(T(tv::i18n::Key::EasyTierSecretHint).c_str()));
+        d.etIpv4Label = mkEtLabel(w, EtIpv4Label, T(tv::i18n::Key::EasyTierAddressLabel), inst);
+        // Prefill only a real user override. The effective/auto address is shown as the
+        // placeholder, so Apply with an empty field keeps the stable auto assignment.
+        d.etIpv4Edit = mkEtEdit(w, EtIpv4Edit,
+                                 model.easyTierMode == L"configServer" ? L"" : model.easyTierIpv4Override, inst);
+        SendMessageW(d.etIpv4Edit, EM_SETCUEBANNER, TRUE,
+                     LPARAM(model.easyTierAutoIpv4.empty()
+                                ? T(tv::i18n::Key::EasyTierAddressHint).c_str()
+                                : (model.easyTierAutoIpv4 + L" - " + T(tv::i18n::Key::EasyTierAddressHint)).c_str()));
+        d.etSubnetLabel = mkEtLabel(w, EtSubnetLabel, T(tv::i18n::Key::EasyTierSubnetLabel), inst);
+        d.etSubnetEdit = mkEtEdit(w, EtSubnetEdit, model.easyTierSubnet, inst);
+        d.etHostnameLabel = mkEtLabel(w, EtHostnameLabel, T(tv::i18n::Key::EasyTierHostnameLabel), inst);
+        d.etHostnameEdit = mkEtEdit(w, EtHostnameEdit, model.easyTierHostname, inst);
+        d.etMtuLabel = mkEtLabel(w, EtMtuLabel, T(tv::i18n::Key::EasyTierMtuLabel), inst);
+        d.etMtuEdit = mkEtEdit(w, EtMtuEdit, L"", inst);
+        d.etCancelBtn = CreateWindowExW(0, L"BUTTON", T(tv::i18n::Key::EasyTierCancelBtn).c_str(),
+                                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 1, 1, w,
+                                        (HMENU)(INT_PTR)EtCancelBtn, inst, nullptr);
+        d.etApplyBtn = CreateWindowExW(0, L"BUTTON", T(tv::i18n::Key::EasyTierApplyBtn).c_str(),
+                                       WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 1, 1, w,
+                                       (HMENU)(INT_PTR)EtApplyBtn, inst, nullptr);
+        SetWindowSubclass(d.etCancelBtn, hoverProc, 1, 0);
+        SetWindowSubclass(d.etApplyBtn, hoverProc, 1, 0);
+        // A monospace font makes the address / node fields readable at a glance.
+        for (HWND h : {d.etServerUrlEdit, d.etNodesEdit, d.etIpv4Edit, d.etSubnetEdit, d.etMtuEdit}) {
+            static HFONT mono = CreateFontW(0, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                                            FIXED_PITCH | FF_MODERN, L"Consolas");
+            SendMessageW(h, WM_SETFONT, WPARAM(mono), TRUE);
+        }
+        etUpdateFieldEnabled();
+        layoutEtDialogControls(w, GetDpiForWindow(w));
+        return 0;
+    }
+    case WM_NCHITTEST: {
+        LRESULT hit = DefWindowProcW(w, msg, a, b);
+        return hit == HTCLIENT ? HTCAPTION : hit;
+    }
+    case WM_SIZE:
+        layoutEtDialogControls(w, GetDpiForWindow(w));
+        return 0;
+    case WM_DPICHANGED: {
+        auto r = reinterpret_cast<const RECT *>(b);
+        SetWindowPos(w, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER);
+        layoutEtDialogControls(w, HIWORD(a));
+        return 0;
+    }
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT:
+        paintEasyTierDialog(w);
+        return 0;
+    case WM_DRAWITEM:
+        drawEtButton(*(DRAWITEMSTRUCT *)b);
+        return TRUE;
+    case WM_CTLCOLORSTATIC: {
+        HDC dc = (HDC)a;
+        SetTextColor(dc, dialogs.etHintError ? theme.warnOrange : theme.muted);
+        SetBkColor(dc, theme.card);
+        return (LRESULT)etColorBrush(theme.card);
+    }
+    case WM_CTLCOLOREDIT: {
+        HDC dc = (HDC)a;
+        SetTextColor(dc, theme.ink);
+        SetBkColor(dc, etFieldColor());
+        return (LRESULT)etColorBrush(etFieldColor());
+    }
+    case WM_CTLCOLORLISTBOX: {
+        HDC dc = (HDC)a;
+        SetTextColor(dc, theme.ink);
+        SetBkColor(dc, etFieldColor());
+        return (LRESULT)etColorBrush(etFieldColor());
+    }
+    case WM_COMMAND: {
+        const int id = LOWORD(a), code = HIWORD(a);
+        if (id == EtModeCombo && code == CBN_SELCHANGE) {
+            etUpdateFieldEnabled();
+            return 0;
+        }
+        if (code == BN_CLICKED && id == EtCancelBtn && !dialogs.etApplying) {
+            DestroyWindow(w);
+            return 0;
+        }
+        if (code == BN_CLICKED && id == EtApplyBtn && !dialogs.etApplying) {
+            applyEasyTierFromDialog();
+            return 0;
+        }
+        break;
+    }
+    case WM_CLOSE:
+        if (dialogs.etApplying)
+            return 0;
+        DestroyWindow(w);
+        return 0;
+    case WM_DESTROY:
+        dialogs.etWindow = nullptr;
+        dialogs.etModeCombo = dialogs.etServerUrlEdit = dialogs.etNodesEdit = nullptr;
+        dialogs.etNameEdit = dialogs.etSecretEdit = dialogs.etIpv4Edit = dialogs.etSubnetEdit = nullptr;
+        dialogs.etHostnameEdit = dialogs.etMtuEdit = dialogs.etApplyBtn = dialogs.etCancelBtn = nullptr;
+        dialogs.etStatusLabel = dialogs.etModeLabel = dialogs.etServerUrlLabel = dialogs.etNodesLabel = nullptr;
+        dialogs.etNameLabel = dialogs.etSecretLabel = dialogs.etIpv4Label = dialogs.etSubnetLabel = nullptr;
+        dialogs.etHostnameLabel = dialogs.etMtuLabel = nullptr;
+        dialogs.etApplying = false;
+        dialogs.etHintText.clear();
+        dialogs.etHintError = false;
+        return 0;
+    }
+    return DefWindowProcW(w, msg, a, b);
+}
+
+void openEasyTierSettings() {
+    if (dialogs.etWindow) {
+        SetForegroundWindow(dialogs.etWindow);
+        return;
+    }
+    RECT r{};
+    GetWindowRect(mainWindow, &r);
+    MONITORINFO mi{sizeof mi};
+    GetMonitorInfoW(MonitorFromWindow(mainWindow, MONITOR_DEFAULTTONEAREST), &mi);
+    const int w = std::min<int>(px(440), mi.rcWork.right - mi.rcWork.left);
+    const int h = std::min<int>(px(490), mi.rcWork.bottom - mi.rcWork.top);
+    const int x = std::clamp<int>((r.left + r.right - w) / 2, mi.rcWork.left, mi.rcWork.right - w);
+    const int y = std::clamp<int>((r.top + r.bottom - h) / 2, mi.rcWork.top, mi.rcWork.bottom - h);
+    dialogs.etApplying = false;
+    dialogs.etWindow = CreateWindowExW(WS_EX_TOOLWINDOW, etClass, L"", WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
+                                       x, y, w, h, mainWindow, nullptr, GetModuleHandleW(nullptr), nullptr);
+}
+
 } // namespace panel_ui

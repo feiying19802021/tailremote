@@ -28,7 +28,8 @@ int main() {
     CHECK(!isExcludedDirectIPv4("198.20.0.1"));
     CHECK(!isExcludedDirectIPv4("198.180.1.1"));
     CHECK(!isExcludedDirectIPv4("192.168.1.10"));
-    CHECK(!isExcludedDirectIPv4("100.64.0.1"));
+    CHECK(!isExcludedDirectIPv4("100.100.0.1"));
+    CHECK(!isExcludedDirectIPv4("10.126.126.5"));   // the overlay address itself is a shareable interface
 
     // 2. Physical LAN ranks ahead of virtual Ethernet (VMnet1/VMnet8) and VPN
     DirectInterface vmnet1{"VMware Network Adapter VMnet1", "192.168.152.1", "LAN \xC2\xB7 192.168.152.1"};
@@ -36,7 +37,7 @@ int main() {
     DirectInterface vEthernet{"vEthernet (External)", "192.168.1.50", "LAN \xC2\xB7 192.168.1.50"};
     DirectInterface wlan{"WLAN", "192.168.1.20", "LAN \xC2\xB7 192.168.1.20"};
     DirectInterface isolatedEth{"Ethernet", "192.168.10.2", "LAN \xC2\xB7 192.168.10.2"};
-    DirectInterface tailscale{"Tailscale", "100.64.0.1", "VPN \xC2\xB7 100.64.0.1"};
+    DirectInterface easytier{"EasyTier", "10.126.126.5", "VPN \xC2\xB7 10.126.126.5"};
     DirectInterface priv{"Custom", "10.0.0.5", "Private \xC2\xB7 10.0.0.5"};
     DirectInterface other{"Other", "203.0.113.5", "Other \xC2\xB7 203.0.113.5"};
 
@@ -45,7 +46,7 @@ int main() {
     int rVethGw = directInterfaceRank(vEthernet, IF_TYPE_ETHERNET_CSMACD, false, true);
     int rVmnet1 = directInterfaceRank(vmnet1, IF_TYPE_ETHERNET_CSMACD, false, false);
     int rVmnet8 = directInterfaceRank(vmnet8, IF_TYPE_ETHERNET_CSMACD, false, false);
-    int rVpn = directInterfaceRank(tailscale, IF_TYPE_TUNNEL, false, false);
+    int rVpn = directInterfaceRank(easytier, IF_TYPE_TUNNEL, false, false);
     int rPriv = directInterfaceRank(priv, IF_TYPE_OTHER, false, false);
     int rOther = directInterfaceRank(other, IF_TYPE_OTHER, false, false);
 

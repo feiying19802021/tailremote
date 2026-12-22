@@ -1,5 +1,6 @@
 #include "Firewall.h"
 #include "DirectNetwork.h"
+#include "EasyTierConfig.h"
 #include "WinFs.h"
 #include <windows.h>
 #include <objbase.h>
@@ -19,6 +20,22 @@ using Microsoft::WRL::ComPtr;
 constexpr wchar_t kLegacyRuleName[] = L"TailRemote";
 constexpr wchar_t kUdpRuleName[] = L"TailRemote (UDP)";
 constexpr wchar_t kTcpRuleName[] = L"TailRemote (TCP)";
+// The EasyTier overlay listener: viewers reach the host's web UI + signaling on the
+// virtual adapter, and the bundled easytier-core needs its own listener ports open so
+// peers can hole-punch instead of relaying. Both rules are scoped by program path.
+constexpr wchar_t kOverlayTcpRuleName[] = L"TailRemote (Overlay TCP)";
+constexpr wchar_t kEasyTierTcpRuleName[] = L"EasyTier (TCP)";
+constexpr wchar_t kEasyTierUdpRuleName[] = L"EasyTier (UDP)";
+constexpr wchar_t kEasyTierCoreName[] = L"easytier-core.exe";
+
+// One reconcile target for ensureFirewallRules. An empty localPorts means "this rule
+// must not exist" and any copy of it is removed.
+struct RuleSpec {
+    const wchar_t* name;
+    std::wstring program;
+    long protocol;
+    std::wstring localPorts;
+};
 constexpr long kAllProfiles =
     NET_FW_PROFILE2_DOMAIN | NET_FW_PROFILE2_PRIVATE | NET_FW_PROFILE2_PUBLIC;
 
@@ -212,7 +229,10 @@ bool isOwnedFirewallRuleName(std::wstring_view name) {
     const std::wstring s(name);
     return _wcsicmp(s.c_str(), kLegacyRuleName) == 0 ||
            _wcsicmp(s.c_str(), kUdpRuleName) == 0 ||
-           _wcsicmp(s.c_str(), kTcpRuleName) == 0;
+           _wcsicmp(s.c_str(), kTcpRuleName) == 0 ||
+           _wcsicmp(s.c_str(), kOverlayTcpRuleName) == 0 ||
+           _wcsicmp(s.c_str(), kEasyTierTcpRuleName) == 0 ||
+           _wcsicmp(s.c_str(), kEasyTierUdpRuleName) == 0;
 }
 
 std::wstring formatDirectTcpLocalPorts(uint16_t port) {
@@ -243,15 +263,43 @@ bool ensureFirewallRules(const std::wstring& programPath, std::optional<uint16_t
     }
     const std::wstring tcpPortStr = formatDirectTcpLocalPorts(tcpPort);
 
+    /*
+     * The bundled easytier-core sits next to TailRemote.exe (build.ps1 stages it from
+     * shared/easytier/version.json). Its listener ports are user-configurable, so the
+     * pair of rules it needs is wildcarded on ports but pinned to that binary path.
+     */
+    std::wstring easytierCore;
+    if (const std::wstring dir = fs::parentPath(target); !dir.empty()) {
+        // resolveBinaries() accepts either layout, so the rules must follow both.
+        for (const std::wstring& candidate : {fs::join(dir, kEasyTierCoreName),
+                                              fs::join(fs::join(dir, L"easytier"), kEasyTierCoreName)}) {
+            if (fs::isRegularFile(candidate)) {
+                easytierCore = fs::normalize(candidate);
+                break;
+            }
+        }
+    }
+
+    std::vector<RuleSpec> specs;
+    specs.push_back({kUdpRuleName, target, NET_FW_IP_PROTOCOL_UDP, L"*"});
+    specs.push_back({kTcpRuleName, target, NET_FW_IP_PROTOCOL_TCP, tcpPortStr});
+    specs.push_back({kOverlayTcpRuleName, target, NET_FW_IP_PROTOCOL_TCP,
+                     std::to_wstring(easytier::kOverlayPort)});
+    /*
+     * When the bundled node is gone (uninstalled EasyTier support, portable layout without
+     * it) the specs are still registered with an empty port list, so the reconcile loop below
+     * removes any EasyTier rules a previous install left behind instead of leaving them open.
+     */
+    specs.push_back({kEasyTierTcpRuleName, easytierCore, NET_FW_IP_PROTOCOL_TCP, easytierCore.empty() ? L"" : L"*"});
+    specs.push_back({kEasyTierUdpRuleName, easytierCore, NET_FW_IP_PROTOCOL_UDP, easytierCore.empty() ? L"" : L"*"});
+
     ComScope com;
     if (!com.ok) return false;
     auto rules = openFirewallRules();
     if (!rules) return false;
 
-    int udpMatches = 0;
-    int udpTotal = 0;
-    int tcpMatches = 0;
-    int tcpTotal = 0;
+    std::vector<int> totals(specs.size(), 0);
+    std::vector<int> matches(specs.size(), 0);
     bool hasLegacy = false;
 
     ComPtr<IUnknown> unk;
@@ -269,14 +317,15 @@ bool ensureFirewallRules(const std::wstring& programPath, std::optional<uint16_t
                         if (SUCCEEDED(rule->get_Name(name.put())) && name && *name) {
                             if (_wcsicmp(name, kLegacyRuleName) == 0) {
                                 hasLegacy = true;
-                            } else if (_wcsicmp(name, kUdpRuleName) == 0) {
-                                ++udpTotal;
-                                if (ruleMatches(rule.Get(), target, NET_FW_IP_PROTOCOL_UDP, L"*")) ++udpMatches;
-                            } else if (_wcsicmp(name, kTcpRuleName) == 0) {
-                                ++tcpTotal;
-                                if (!tcpPortStr.empty() &&
-                                    ruleMatches(rule.Get(), target, NET_FW_IP_PROTOCOL_TCP, tcpPortStr)) {
-                                    ++tcpMatches;
+                            } else {
+                                for (size_t i = 0; i < specs.size(); ++i) {
+                                    if (_wcsicmp(name, specs[i].name) != 0) continue;
+                                    ++totals[i];
+                                    if (!specs[i].localPorts.empty() &&
+                                        ruleMatches(rule.Get(), specs[i].program, specs[i].protocol,
+                                                    specs[i].localPorts)) {
+                                        ++matches[i];
+                                    }
                                 }
                             }
                         }
@@ -291,15 +340,16 @@ bool ensureFirewallRules(const std::wstring& programPath, std::optional<uint16_t
     if (hasLegacy) removeRulesByName(rules.Get(), kLegacyRuleName);
 
     bool ok = true;
-    if (udpTotal != 1 || udpMatches != 1) {
-        removeRulesByName(rules.Get(), kUdpRuleName);
-        ok = addAllowRule(rules.Get(), kUdpRuleName, target, NET_FW_IP_PROTOCOL_UDP, L"*") && ok;
-    }
-    if (tcpPortStr.empty()) {
-        if (tcpTotal > 0) removeRulesByName(rules.Get(), kTcpRuleName);
-    } else if (tcpTotal != 1 || tcpMatches != 1) {
-        removeRulesByName(rules.Get(), kTcpRuleName);
-        ok = addAllowRule(rules.Get(), kTcpRuleName, target, NET_FW_IP_PROTOCOL_TCP, tcpPortStr) && ok;
+    for (size_t i = 0; i < specs.size(); ++i) {
+        const RuleSpec& spec = specs[i];
+        if (spec.localPorts.empty()) {
+            if (totals[i] > 0) removeRulesByName(rules.Get(), spec.name);
+            continue;
+        }
+        if (totals[i] != 1 || matches[i] != 1) {
+            removeRulesByName(rules.Get(), spec.name);
+            ok = addAllowRule(rules.Get(), spec.name, spec.program, spec.protocol, spec.localPorts) && ok;
+        }
     }
     return ok;
 }
@@ -332,6 +382,9 @@ bool removeFirewallRules() {
     removeRulesByName(rules.Get(), kLegacyRuleName);
     removeRulesByName(rules.Get(), kUdpRuleName);
     removeRulesByName(rules.Get(), kTcpRuleName);
+    removeRulesByName(rules.Get(), kOverlayTcpRuleName);
+    removeRulesByName(rules.Get(), kEasyTierTcpRuleName);
+    removeRulesByName(rules.Get(), kEasyTierUdpRuleName);
     return true;
 }
 

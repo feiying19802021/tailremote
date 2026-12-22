@@ -420,12 +420,14 @@ public sealed class MockHostServer : IDisposable {
     public int RotateCount { get; private set; }
     public int RequestCount { get; private set; }
     public bool Online { get; set; }
+    public bool EasyTierEnabled { get; set; }
     public bool FailPeers { get; set; }
     public int PeerCount { get; set; }
 
     public MockHostServer() {
         LaunchAtLogin = false;
         DirectEnabled = false;
+        EasyTierEnabled = true;
         DirectPort = 7444;
         Online = true;
         FailPeers = false;
@@ -506,8 +508,19 @@ public sealed class MockHostServer : IDisposable {
                 lock (_lock) {
                     RequestCount++;
                     if (method == "GET" && path == "/api/status") {
-                        string urlVal = Online ? "https://smoke-pc.example.test:7443" : "";
+                        string etTok = "etok" + RotateCount;
+                        string etIp = "10.126.126.5";
+                        string urlVal = (Online && EasyTierEnabled) ? "http://" + etIp + ":7443/t/" + etTok : "";
                         string tok = "tok" + RotateCount;
+                        string etJson = "{\"enabled\":" + (EasyTierEnabled ? "true" : "false") +
+                            ",\"running\":" + (Online && EasyTierEnabled ? "true" : "false") +
+                            ",\"code\":\"" + (EasyTierEnabled ? "" : "disabled") + "\"," +
+                            "\"mode\":\"manual\",\"networkName\":\"smoke-net\",\"subnet\":\"10.126.126.0/24\"," +
+                            "\"virtualIpv4\":\"" + (EasyTierEnabled ? etIp : "") + "\",\"autoIpv4\":\"" + etIp + "\"," +
+                            "\"hostname\":\"Smoke PC\",\"version\":\"v2.6.4\",\"peers\":" + PeerCount + "," +
+                            "\"peerList\":[{\"id\":\"17774201\",\"hostname\":\"studio-mac\",\"ipv4\":\"10.126.126.9\",\"cost\":\"p2p\",\"networkPath\":\"direct\",\"latencyMs\":4}]," +
+                            "\"configuredPeers\":[\"tcp://198.51.100.7:11010\"]" +
+                            ",\"error\":\"\"}";
                         string addrs = "[{\"label\":\"LAN (192.168.1.50)\",\"url\":\"http://192.168.1.50:" + DirectPort +
                             "\",\"shareUrl\":\"http://192.168.1.50:" + DirectPort + "/?token=" + tok + "\"}]";
                         json = "{\"name\":\"Smoke PC\",\"url\":\"" + urlVal + "\",\"networkError\":\"\"," +
@@ -517,6 +530,7 @@ public sealed class MockHostServer : IDisposable {
                             "\"virtualDisplayDriverInstalled\":true," +
                             "\"direct\":{\"enabled\":" + (DirectEnabled ? "true" : "false") + ",\"port\":" + DirectPort +
                             ",\"error\":\"\",\"addresses\":" + addrs + "}," +
+                            "\"easyTier\":" + etJson + "," +
                             "\"update\":{\"current\":\"1.2.1\",\"state\":\"idle\",\"available\":\"\",\"progress\":0}}";
                     } else if (method == "GET" && path.StartsWith("/api/peers", StringComparison.Ordinal)) {
                         extraHeaders = "X-Discovery-Complete: 1\r\n";
@@ -529,12 +543,13 @@ public sealed class MockHostServer : IDisposable {
                             for (int i = 0; i < PeerCount; i++) {
                                 if (i > 0) sb.Append(',');
                                 if (i == 0) {
-                                    sb.Append("{\"name\":\"Studio Mac\",\"dns\":\"studio.example.test\",\"url\":\"https://studio.example.test:7443\",\"latencyMs\":4,\"networkPath\":\"direct\",\"deviceType\":\"laptop\",\"available\":true}");
+                                    sb.Append("{\"name\":\"Studio Mac\",\"id\":\"17774201\",\"ipv4\":\"10.126.126.9\",\"url\":\"http://10.126.126.9:7443\",\"latencyMs\":4,\"networkPath\":\"direct\",\"cost\":\"p2p\",\"deviceType\":\"laptop\",\"available\":true}");
                                 } else {
-                                    sb.Append("{\"name\":\"Desktop ").Append(i).Append("\",\"dns\":\"desktop").Append(i)
-                                      .Append(".example.test\",\"url\":\"https://desktop").Append(i)
-                                      .Append(".example.test:7443\",\"latencyMs\":").Append(8 + i)
-                                      .Append(",\"networkPath\":\"direct\",\"deviceType\":\"desktop\",\"available\":true}");
+                                    sb.Append("{\"name\":\"Desktop ").Append(i).Append("\",\"id\":\"2559471").Append(i)
+                                      .Append("\",\"ipv4\":\"10.126.126.1").Append(i)
+                                      .Append("\",\"url\":\"http://10.126.126.1").Append(i)
+                                      .Append(":7443\",\"latencyMs\":").Append(8 + i)
+                                      .Append(",\"networkPath\":\"relay:studio-mac\",\"cost\":\"relay(2)\",\"deviceType\":\"desktop\",\"available\":true}");
                                 }
                             }
                             sb.Append(']');
@@ -548,6 +563,12 @@ public sealed class MockHostServer : IDisposable {
                             if (body.Contains("\"launchAtLogin\":true")) LaunchAtLogin = true;
                             else if (body.Contains("\"launchAtLogin\":false")) LaunchAtLogin = false;
                             json = "{}";
+                        } else if (path == "/api/easytier/config") {
+                            if (body.Contains("\"enabled\":true")) EasyTierEnabled = true;
+                            else if (body.Contains("\"enabled\":false")) EasyTierEnabled = false;
+                            if (body.Contains("\"rotateToken\":true")) RotateCount++;
+                            json = "{\"ok\":true,\"enabled\":" + (EasyTierEnabled ? "true" : "false") +
+                                ",\"mode\":\"manual\",\"code\":\"" + (EasyTierEnabled ? "" : "disabled") + "\"}";
                         } else if (path == "/api/direct") {
                             if (body.Contains("\"enabled\":true")) DirectEnabled = true;
                             else if (body.Contains("\"enabled\":false")) DirectEnabled = false;
@@ -737,10 +758,22 @@ try {
         return $server.DirectEnabled -and $s.ContainsKey('DirCopyBtn') -and $s.ContainsKey('DirResetBtn') -and $s.ContainsKey('DirPortPill')
     } | Out-Null
 
-    if (-not $uia.Invoke($hwnd, 'TabTailscale')) { throw "UIA Invoke(TabTailscale) failed" }
-    Wait-Until -Label 'Tailscale tab active' -TimeoutMs 4000 -Condition {
+    if (-not $uia.Invoke($hwnd, 'TabEasyTier')) { throw "UIA Invoke(TabEasyTier) failed" }
+    Wait-Until -Label 'EasyTier tab active' -TimeoutMs 4000 -Condition {
         $s = $uia.Snapshot($hwnd)
-        return $s.ContainsKey('Copy') -and (-not $s.ContainsKey('DirToggle'))
+        return $s.ContainsKey('Copy') -and $s.ContainsKey('EtToggle') -and (-not $s.ContainsKey('DirToggle'))
+    } | Out-Null
+
+    if (-not $uia.Toggle($hwnd, 'EtToggle')) { throw "UIA Toggle(EtToggle) failed" }
+    Wait-Until -Label 'EasyTier disabled hides the share link' -TimeoutMs 4000 -Condition {
+        $s = $uia.Snapshot($hwnd)
+        return (-not $server.EasyTierEnabled) -and (-not $s.ContainsKey('Copy'))
+    } | Out-Null
+
+    if (-not $uia.Toggle($hwnd, 'EtToggle')) { throw "UIA Toggle(EtToggle) back-on failed" }
+    Wait-Until -Label 'EasyTier enabled restores the share link' -TimeoutMs 4000 -Condition {
+        $s = $uia.Snapshot($hwnd)
+        return $server.EasyTierEnabled -and $s.ContainsKey('Copy') -and $s.ContainsKey('EtToggle')
     } | Out-Null
 
     [void][WinGuiHarness]::MoveWindow($hwnd, 80, 80, 520, 460, $true)
@@ -869,7 +902,7 @@ try {
     $dpis = @(96, 120, 144, 192)
     $reopenCount = 0
     $seenActions = [System.Collections.Generic.HashSet[int]]::new()
-    $safeClickTargets = @('TabTailscale', 'TabDirect', 'Login', 'DirToggle', 'DirResetBtn')
+    $safeClickTargets = @('TabEasyTier', 'TabDirect', 'Login', 'DirToggle', 'DirResetBtn')
 
     for ($i = 1; $i -le $FuzzActions; $i++) {
         $proc = $activeSession.Proc
@@ -893,7 +926,7 @@ try {
                 [void][WinGuiHarness]::SendThemeChanged($hwnd, 2000)
             }
             3 {
-                $tab = if ((& $nextRand 2) -eq 0) { 'TabDirect' } else { 'TabTailscale' }
+                $tab = if ((& $nextRand 2) -eq 0) { 'TabDirect' } else { 'TabEasyTier' }
                 [void]$uia.Invoke($hwnd, $tab)
             }
             4 {

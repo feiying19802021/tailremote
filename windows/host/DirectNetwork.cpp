@@ -42,7 +42,10 @@ std::string stripPort(const std::string& authority) {
 std::string classifyInterface(const std::string& ip, const std::string& friendlyName, ULONG ifType) {
     std::array<int, 4> parts{};
     const auto lowerName = toLower(friendlyName);
+    // Tunnel adapters are ranked behind physical LANs so the share link prefers a
+    // real network; the bundled overlay adapter is named "EasyTier".
     const bool looksVpn = ifType == IF_TYPE_TUNNEL ||
+                          lowerName.find("easytier") != std::string::npos ||
                           lowerName.find("tailscale") != std::string::npos ||
                           lowerName.find("wireguard") != std::string::npos ||
                           lowerName.find("zerotier") != std::string::npos ||
@@ -51,7 +54,6 @@ std::string classifyInterface(const std::string& ip, const std::string& friendly
                           lowerName.starts_with("wg") ||
                           lowerName.starts_with("zt");
     if (parseIPv4(ip, parts)) {
-        if (parts[0] == 100 && parts[1] >= 64 && parts[1] <= 127) return "VPN";
         if (looksVpn) return "VPN";
         if (parts[0] == 192 && parts[1] == 168) return "LAN";
         if (parts[0] == 10 || (parts[0] == 172 && parts[1] >= 16 && parts[1] <= 31)) {

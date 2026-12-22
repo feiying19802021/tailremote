@@ -70,7 +70,7 @@ struct Overlay {
     std::string version;        // easytier-core version from `node`
     std::string instanceId;     // easytier instance id
     std::string mode;           // "configServer" | "manual"
-    std::string configServerUrl;   // redacted (token never leaves the DPAPI sidecar)
+    std::string configServerUrl;   // redacted (token never leaves the ACL-protected sidecar)
     std::string networkName;
     std::string subnet;
     std::string shareToken;     // overlay listener passcode (local-only exposure)

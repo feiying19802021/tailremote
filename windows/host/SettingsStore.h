@@ -26,7 +26,7 @@ bool writeLocalKey(std::string_view key, const std::wstring& pathOverride = {}, 
 std::string readLocalKey(const std::wstring& pathOverride = {});
 
 // Private machine-local sidecar beside settings.json (same directory + ACL policy as local.key).
-// Used for DPAPI-protected EasyTier secrets; bytes are stored opaque here.
+// Used for the ACL-protected EasyTier secrets sidecar; bytes are stored opaque here.
 std::wstring protectedFilePath(const std::wstring& fileName);
 bool writeProtectedFile(const std::wstring& fileName, std::string_view bytes, std::string* err = nullptr);
 std::string readProtectedFile(const std::wstring& fileName);

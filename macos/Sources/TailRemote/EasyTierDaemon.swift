@@ -179,12 +179,20 @@ final class EasyTierDaemonClient: @unchecked Sendable {
 
 /// Root-side supervisor for the `easytier-core` child. Lives inside `TailRemote --daemon`.
 enum EasyTierSupervisor {
-    /// Environment for the supervised child: the daemon's own environment plus the secret values the
-    /// app sent (`ET_NETWORK_SECRET` / `ET_CONFIG_SERVER`). Returns nil when there are no secrets so
-    /// `Process` keeps inheriting the parent environment unchanged.
-    static func mergedEnvironment(base: [String: String], secrets: [String: String]) -> [String: String]? {
-        guard !secrets.isEmpty else { return nil }
-        return base.merging(secrets) { _, replacement in replacement }
+    /// Environment for the supervised child: the daemon's environment, the secret values the app
+    /// sent (`ET_NETWORK_SECRET` / `ET_CONFIG_SERVER`), and a PATH that always contains the system
+    /// admin directories. A launchd system daemon does not necessarily carry `/sbin`, and
+    /// `easytier-core` configures its macOS TUN interface by shelling out to `ifconfig` - without it
+    /// the node starts, creates the interface, then dies with "sh: ifconfig: command not found".
+    static let requiredChildPathDirectories = ["/usr/sbin", "/sbin", "/usr/bin", "/bin"]
+
+    static func mergedEnvironment(base: [String: String], secrets: [String: String]) -> [String: String] {
+        var env = base
+        let existing = (env["PATH"] ?? "").split(separator: ":").map(String.init)
+        env["PATH"] = (requiredChildPathDirectories + existing.filter { !requiredChildPathDirectories.contains($0) })
+            .joined(separator: ":")
+        for (key, value) in secrets { env[key] = value }
+        return env
     }
 
     /// Counts child exits that happened before the run was considered stable. Repeated instant exits
@@ -292,10 +300,11 @@ enum EasyTierSupervisor {
     }
 
     /// Development escape hatch, owned by the machine's administrator and never by the app: when
-    /// `/etc/tailremote/allow-unsigned-easytier` exists (only root can create it), the daemon trusts
-    /// any *signed* bundled tool instead of matching our Developer ID team. Ad-hoc/unsigned local
-    /// builds need it to exercise the overlay; release builds never do, and the daemon logs the
-    /// downgrade every time it is used.
+    /// `/etc/tailremote/allow-unsigned-easytier` exists (only root can create it), the daemon will
+    /// stage a **local build**'s bundled tools instead of insisting on a Developer ID team match.
+    /// "Any signed tool" would be no gate at all - every Mach-O on macOS carries at least an ad-hoc
+    /// signature - so the opt-in plus the root-owned 0755 staging checks are what stand in for team
+    /// matching. Official builds never consult it.
     static let developerTrustMarker = "/etc/tailremote/allow-unsigned-easytier"
     static var developerTrustAllowed: Bool {
         FileManager.default.fileExists(atPath: developerTrustMarker)
@@ -312,11 +321,12 @@ enum EasyTierSupervisor {
     /// installs land in ~/Applications) and having root execute the substitute. A development build
     /// signed ad-hoc has no team to compare against, so the gate degrades to "carries code
     /// information" there rather than rejecting our own staged binaries.
-    static func isTrustedEasyTierBinary(_ url: URL, ourTeam: String) -> Bool {
+    static func isTrustedEasyTierBinary(_ url: URL, ourTeam: String,
+                                        developerTrust: Bool = EasyTierSupervisor.developerTrustAllowed) -> Bool {
         if ourTeam.isEmpty {
             // Our own binary is unsigned/ad-hoc (a local build): nothing identifies the bundled tools
-            // as ours, so the default is refusal. An administrator can opt into "any signed tool".
-            return developerTrustAllowed && signingTeam(of: url) != nil
+            // as ours, so the default is refusal and only the administrator's marker opts in.
+            return developerTrust
         }
         return signingTeam(of: url) == ourTeam
     }
@@ -648,7 +658,7 @@ enum EasyTierSupervisor {
             // The secret-bearing parameters travel here, not in argv. `Process.environment` replaces
             // the whole environment, so start from the daemon's and layer the secrets on top.
             task.environment = EasyTierSupervisor.mergedEnvironment(base: ProcessInfo.processInfo.environment,
-                                                     secrets: childEnvironment)
+                                                                     secrets: childEnvironment)
             startedAt = ProcessInfo.processInfo.systemUptime
             process = task
             lock.unlock()

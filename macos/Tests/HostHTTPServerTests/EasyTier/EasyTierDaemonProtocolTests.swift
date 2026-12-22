@@ -205,8 +205,12 @@ final class EasyTierDaemonProtocolTests: XCTestCase {
         if ourTeam.isEmpty {
             XCTAssertFalse(EasyTierSupervisor.isTrustedEasyTierBinary(own, ourTeam: ourTeam),
                            "an unsigned build must not hand root an unverifiable tool")
+            XCTAssertTrue(EasyTierSupervisor.isTrustedEasyTierBinary(own, ourTeam: ourTeam, developerTrust: true),
+                          "the administrator's marker is the documented local-build opt-in")
         } else {
             XCTAssertTrue(EasyTierSupervisor.isTrustedEasyTierBinary(own, ourTeam: ourTeam))
+            XCTAssertFalse(EasyTierSupervisor.isTrustedEasyTierBinary(unsigned, ourTeam: ourTeam),
+                           "a foreign or teamless tool never matches an official build")
         }
     }
 }

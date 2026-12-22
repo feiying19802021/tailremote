@@ -16,15 +16,22 @@ final class EasyTierSafetyTests: XCTestCase {
             base: base,
             secrets: ["ET_NETWORK_SECRET": "office-secret", "ET_CONFIG_SERVER": "udp://et.example.com:22020/token"]
         )
-        XCTAssertEqual(merged?["ET_NETWORK_SECRET"], "office-secret", "the app's secret wins over an inherited value")
-        XCTAssertEqual(merged?["ET_CONFIG_SERVER"], "udp://et.example.com:22020/token")
-        XCTAssertEqual(merged?["PATH"], "/usr/bin:/bin", "easytier-core still needs PATH to reach the TUN helper")
-        XCTAssertEqual(merged?["HOME"], "/var/root")
+        XCTAssertEqual(merged["ET_NETWORK_SECRET"], "office-secret", "the app's secret wins over an inherited value")
+        XCTAssertEqual(merged["ET_CONFIG_SERVER"], "udp://et.example.com:22020/token")
+        XCTAssertEqual(merged["HOME"], "/var/root")
+        let pathParts = (merged["PATH"] ?? "").split(separator: ":").map(String.init)
+        XCTAssertEqual(pathParts.prefix(4), ["/usr/sbin", "/sbin", "/usr/bin", "/bin"],
+                       "easytier-core configures the macOS TUN with ifconfig, which lives in /sbin")
+        XCTAssertTrue(pathParts.contains("/opt/homebrew/bin"), "the daemon's own PATH entries are kept")
     }
 
-    func testNoSecretsMeansTheChildInheritsTheDaemonEnvironment() {
-        XCTAssertNil(EasyTierSupervisor.mergedEnvironment(base: ["PATH": "/usr/bin"], secrets: [:]),
-                     "nil keeps Process's default inheritance instead of snapshotting the environment")
+    func testChildEnvironmentAlwaysCarriesTheSystemPath() {
+        let merged = EasyTierSupervisor.mergedEnvironment(base: ["PATH": "/usr/bin:/bin"], secrets: [:])
+        XCTAssertTrue(merged["PATH"]!.split(separator: ":").contains("sbin")
+                      && merged["PATH"]!.contains("/usr/sbin"),
+                      "a launchd daemon without /sbin still gives the child a usable PATH")
+        let bare = EasyTierSupervisor.mergedEnvironment(base: [:], secrets: [:])
+        XCTAssertEqual(bare["PATH"], "/usr/sbin:/sbin:/usr/bin:/bin")
     }
 
     func testDaemonFrameCarriesTheEnvironmentOutOfArgv() throws {

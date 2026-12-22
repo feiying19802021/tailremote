@@ -484,6 +484,35 @@ class HTTPContract(unittest.TestCase):
 
     # --- EasyTier overlay listener -------------------------------------------
 
+
+
+
+
+    def test_easytier_status_section_has_no_secrets(self):
+        # /api/status carries the redacted config-server URL only, and the share
+        # token only for local-key requests.
+        r = self.post('/api/easytier/config', json.dumps(
+            {'mode': 'configServer', 'configServerUrl': 'udp://et.example.test:22020/supersecret'}).encode())
+        self.assertEqual(r[0], 200, r)
+        self.assertEqual(json.loads(r[2])['configServerUrl'], 'udp://et.example.test:22020/***')
+        status = json.loads(self.request('/api/status')[2])
+        self.assertNotIn('supersecret', json.dumps(status))
+        self.assertEqual(status['easytier']['configServerUrl'], 'udp://et.example.test:22020/***')
+        self.assertIn('shareToken', status['easytier'])
+        # Invalid configuration is refused with a message instead of being stored.
+        bad = self.post('/api/easytier/config', json.dumps({'configServerUrl': 'myname'}).encode())
+        self.assertEqual(bad[0], 400, bad)
+        self.assertTrue(json.loads(bad[2])['error'])
+        status = json.loads(self.request('/api/status')[2])
+        self.assertEqual(status['easytier']['configServerUrl'], 'udp://et.example.test:22020/***')
+
+
+class OverlaySession(HTTPContract):
+    """Overlay requests from an allowed peer (the fixture source is loopback and the
+    allowlist contains 127.0.0.1): the authenticated behaviours of the mesh listener.
+    Kept out of the base class because OverlayPeerDenied inverts the allowlist and the
+    same requests must be refused there."""
+
     def test_easytier_overlay_peer_host_origin_and_token(self):
         # /api/device is the unauthenticated peer-discovery probe, but only with the
         # EasyTier authority in Host (10.126.126.x:7443) and a known peer source.
@@ -559,25 +588,6 @@ class HTTPContract(unittest.TestCase):
                          b'{"mac":"aa:bb:cc:dd:ee:ff"}')
         self.assertEqual(r[0], 403, r)
         self.assertEqual(json.loads(r[2])['code'], 'wake-relay-unavailable')
-
-    def test_easytier_status_section_has_no_secrets(self):
-        # /api/status carries the redacted config-server URL only, and the share
-        # token only for local-key requests.
-        r = self.post('/api/easytier/config', json.dumps(
-            {'mode': 'configServer', 'configServerUrl': 'udp://et.example.test:22020/supersecret'}).encode())
-        self.assertEqual(r[0], 200, r)
-        self.assertEqual(json.loads(r[2])['configServerUrl'], 'udp://et.example.test:22020/***')
-        status = json.loads(self.request('/api/status')[2])
-        self.assertNotIn('supersecret', json.dumps(status))
-        self.assertEqual(status['easytier']['configServerUrl'], 'udp://et.example.test:22020/***')
-        self.assertIn('shareToken', status['easytier'])
-        # Invalid configuration is refused with a message instead of being stored.
-        bad = self.post('/api/easytier/config', json.dumps({'configServerUrl': 'myname'}).encode())
-        self.assertEqual(bad[0], 400, bad)
-        self.assertTrue(json.loads(bad[2])['error'])
-        status = json.loads(self.request('/api/status')[2])
-        self.assertEqual(status['easytier']['configServerUrl'], 'udp://et.example.test:22020/***')
-
 
 class OverlayPeerDenied(HTTPContract):
     """The fixture peer allowlist excludes the loopback source, so the overlay

@@ -420,6 +420,17 @@ void registerOverlayAuth(http::Server& srv, HostState& state) {
         if (peer == selfIp) return refuse("Open TailRemote from another device.", 409);
         if (std::find(peerIps.begin(), peerIps.end(), peer) == peerIps.end())
             return refuse("This device is not a peer of this EasyTier network.", 403);
+        // Wake-on-LAN is issued by this machine's own panel/CLI on the loopback listener. The
+        // cross-host relay rode on the removed tailscale-HTTPS peer hop and is deferred for
+        // EasyTier, so a mesh viewer gets an explicit refusal. Enforced here (not only in the
+        // route) so no registration order can hand out a magic packet by accident.
+        if (r.path == "/api/wake") {
+            auto out = MutJsonDoc::object();
+            out.root().set("error", "Wake-on-LAN relay is not available in EasyTier mode.")
+                   .set("code", "wake-relay-unavailable");
+            reply(res, out, 403);
+            return HR::Handled;
+        }
         return tokenGate(state, true, token, peer, host, r, res);
     });
     registerAuthRoute(srv, state, true);

@@ -380,7 +380,12 @@ void registerCommonRoutes(http::Server& srv, ListenerMode mode, HostState& state
         auto doc = buildStatusDoc(r);
         reply(res, doc);
     });
-    srv.Post("/api/wake", [&, isDirect](const Req& r, Res& res) {
+    // `isDirect`/`isOverlay` must be captured by value: they are locals of this registration
+    // function, and a by-reference capture would read dead stack after it returns (the wake route
+    // is where that first showed up - the refusal depended on whatever the freed slot happened to
+    // hold). The state aliases above (`auto& mutex = state.mutex;`) are different: they are rebound
+    // once per registration and read through to members, which is the file's existing pattern.
+    srv.Post("/api/wake", [&, isDirect, isOverlay](const Req& r, Res& res) {
         // Wake-on-LAN only happens from a machine that shares the target's LAN. The
         // cross-host relay rode on the removed tailscale-HTTPS peer hop and is
         // deferred for EasyTier, so remote listeners get an explicit refusal.

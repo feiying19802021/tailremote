@@ -78,6 +78,15 @@ verify_codesign_metadata() {
 rm -f "$zip_path" "$tar_xz_path" "$dmg_path"
 rm -rf "$staging"
 mkdir -p "$staging"
+
+# Release gate: the pinned EasyTier node binaries ride inside the bundle, and the
+# root daemon only runs them after re-checking the copied pin next to them.
+et_dir="$app/Contents/Resources/EasyTier"
+for et_tool in easytier-core easytier-cli; do
+    [[ -x "$et_dir/$et_tool" ]] || fail "$et_dir/$et_tool is missing; run scripts/easytier/fetch.sh via build.sh"
+done
+[[ -f "$et_dir/version.json" ]] || fail "$et_dir/version.json (the EasyTier pin) is missing"
+grep -q '"version"' "$et_dir/version.json" || fail "$et_dir/version.json is not a readable EasyTier pin"
 cp -R "$app" "$staging/TailRemote.app"
 ln -s /Applications "$staging/Applications"
 
@@ -113,15 +122,17 @@ fi
 
 bin_bytes=$(stat -f%z "$app/Contents/MacOS/TailRemote")
 web_bytes=$(find "$app/Contents/Resources/Web" -type f -exec stat -f%z {} + | awk '{s+=$1} END {print s+0}')
+et_bytes=$(find "$et_dir" -type f -exec stat -f%z {} + | awk '{s+=$1} END {print s+0}')
 dmg_bytes=$(stat -f%z "$dmg_path")
 xz_bytes=0
 if [[ -f "$tar_xz_path" ]]; then
     xz_bytes=$(stat -f%z "$tar_xz_path")
 fi
-awk -v bin="$bin_bytes" -v web="$web_bytes" -v dmg="$dmg_bytes" -v xz="$xz_bytes" 'BEGIN {
+awk -v bin="$bin_bytes" -v web="$web_bytes" -v et="$et_bytes" -v dmg="$dmg_bytes" -v xz="$xz_bytes" 'BEGIN {
     printf "Size ledger (macOS):\n"
     printf "  Binary:             %d B (%.1f KB)\n", bin, bin/1000
     printf "  Web assets:         %d B (%.1f KB)\n", web, web/1000
+    printf "  EasyTier (bundled): %d B (%.1f MB)\n", et, et/1e6
     printf "  Installer (.dmg):   %d B (%.1f KB)\n", dmg, dmg/1000
     if (xz > 0) printf "  Updater (.tar.xz):  %d B (%.1f KB)\n", xz, xz/1000
 }'

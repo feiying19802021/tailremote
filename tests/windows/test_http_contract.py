@@ -95,9 +95,11 @@ class HTTPContract(unittest.TestCase):
         ready = queue.Queue()
         threading.Thread(target=lambda: [ready.put(self.proc.stdout.readline()) for _ in range(2)],
                          daemon=True).start()
-        self.port = int(ready.get(timeout=15).strip())
+        first = ready.get(timeout=15).strip()
+        self.assertTrue(first.isdigit(), self.host_log('host never reported its HTTP port'))
+        self.port = int(first)
         overlay_line = ready.get(timeout=15).strip()
-        self.assertTrue(overlay_line.startswith('OVERLAY'), overlay_line)
+        self.assertTrue(overlay_line.startswith('OVERLAY'), self.host_log('host never reported the overlay listener'))
         self.overlay_port = int(overlay_line.split()[1])
         self.local_key = self.key_path.read_text(encoding='utf-8').strip()
         self.assertEqual(len(self.local_key), 64)
@@ -108,6 +110,20 @@ class HTTPContract(unittest.TestCase):
         status = json.loads(self.request('/api/status')[2])
         self.overlay_token = status['easytier']['shareToken']
         self.assertTrue(self.overlay_token)
+    def host_log(self, reason):
+        """Failure text with the host's own stderr, so a startup problem is visible in CI."""
+        try:
+            self.log.flush()
+        except OSError:
+            pass
+        code = self.proc.poll()
+        tail = []
+        try:
+            tail = (self.root / 'host.log').read_text(encoding='utf-8', errors='replace').splitlines()[-40:]
+        except OSError:
+            pass
+        return f'{reason} (exit={code!r})\n' + '\n'.join(tail)
+
     def stop_host(self):
         try:
             try:

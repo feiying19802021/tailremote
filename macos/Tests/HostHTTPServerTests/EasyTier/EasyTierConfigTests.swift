@@ -132,8 +132,12 @@ final class EasyTierConfigTests: XCTestCase {
         let args = config.easyTierCoreArguments(networkSecret: "shh", machineID: "machine-1")
         XCTAssertEqual(args.first, "--network-name")
         XCTAssertEqual(args[1], "office")
-        XCTAssertTrue(args.contains("shh"))
-        XCTAssertEqual(args[args.firstIndex(of: "--network-secret")! + 1], "shh")
+        // The secret must never reach argv: every local account can read another user's command
+        // line on macOS. It travels as ET_NETWORK_SECRET instead.
+        XCTAssertFalse(args.contains("shh"), "network secret must not appear in argv")
+        XCTAssertFalse(args.contains("--network-secret"))
+        XCTAssertFalse(args.contains { $0.hasPrefix("--network-secret=") })
+        XCTAssertEqual(config.easyTierCoreEnvironment(networkSecret: "shh"), ["ET_NETWORK_SECRET": "shh"])
         XCTAssertEqual(args[args.firstIndex(of: "-p")! + 1], "tcp://10.0.0.9:11010,udp://10.0.0.8:22020")
         let ip = args[args.firstIndex(of: "-i")! + 1]
         XCTAssertTrue(ip.hasPrefix("10.126.126.") && ip.hasSuffix("/24"), "subnet mask keeps peer routes in the TUN")
@@ -152,7 +156,12 @@ final class EasyTierConfigTests: XCTestCase {
         try config.normalizeAndValidate()
 
         let args = config.easyTierCoreArguments(networkSecret: "unused", machineID: "machine-1")
-        XCTAssertEqual(args, ["-w", "udp://et.example.com:22020/token123", "-r", "15888"])
+        // Config-server mode: the server pushes name/secret/peers/address, and the URL (token inside)
+        // is passed as ET_CONFIG_SERVER, never as argv.
+        XCTAssertEqual(args, ["-r", "15888"])
+        XCTAssertFalse(args.contains("-w"))
+        XCTAssertEqual(config.easyTierCoreEnvironment(networkSecret: "unused"),
+                       ["ET_CONFIG_SERVER": "udp://et.example.com:22020/token123"])
     }
 
     func testFingerprintChangesOnlyWithArgv() {

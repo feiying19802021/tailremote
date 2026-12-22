@@ -103,9 +103,15 @@ final class EasyTierListenerAuthTests: XCTestCase {
         try await configureOverlay(peers: [peerIP], selfIPv4s: [selfIP])
         let probe = try request("/api/device")
         XCTAssertEqual(probe.status, 200)
-        XCTAssertEqual(probe.json["service"] as? String, "tailremote")
-        XCTAssertNotNil(probe.json["lan"], "the WoL LAN cache is filled from this probe")
+        // The harness handler echoes the request it received, which is what this test is about:
+        // the probe reaches the handler on the overlay listener without a passcode, gated only by
+        // the peer-address check and the exact Host (the real /api/device payload is covered by
+        // HostController-level tests).
+        XCTAssertEqual(probe.json["path"] as? String, "/api/device")
         XCTAssertEqual(probe.json["overlay"] as? Bool, true)
+        XCTAssertEqual(probe.json["local"] as? Bool, false)
+        XCTAssertEqual(probe.json["direct"] as? Bool, false)
+        XCTAssertEqual(probe.json["clientIP"] as? String, peerIP)
 
         let state = try request("/api/control-state")
         XCTAssertEqual(state.status, 200)

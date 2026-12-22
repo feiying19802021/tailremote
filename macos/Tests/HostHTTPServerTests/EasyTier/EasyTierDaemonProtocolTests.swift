@@ -154,14 +154,17 @@ final class EasyTierDaemonProtocolTests: XCTestCase {
         XCTAssertNil(EasyTierSupervisor.argvRejection(for: pushed), "\(pushed)")
 
         // A user-typed value that starts with '-' travels as `flag=value` (clap would otherwise
-        // treat it as the next flag) and still clears the gate.
+        // treat it as the next flag) and still clears the gate. The secret itself is env-only.
         var dashedConfig = EasyTierConfig()
         dashedConfig.mode = .manual
-        dashedConfig.networkName = "office"
+        dashedConfig.networkName = "-edge-"
         dashedConfig.subnet = "10.126.126.0/24"
         dashedConfig.hostname = "studio-mac"
-        let argv = dashedConfig.easyTierCoreArguments(networkSecret: "-edge-", machineID: "m-1")
-        XCTAssertTrue(argv.contains("--network-secret=-edge-"), "\(argv)")
+        let argv = dashedConfig.easyTierCoreArguments(networkSecret: "-edge-secret-", machineID: "m-1")
+        XCTAssertTrue(argv.contains("--network-name=-edge-"), "\(argv)")
+        XCTAssertFalse(argv.contains { $0.contains("edge-secret") }, "secret must stay out of argv: \(argv)")
+        XCTAssertEqual(dashedConfig.easyTierCoreEnvironment(networkSecret: "-edge-secret-"),
+                       ["ET_NETWORK_SECRET": "-edge-secret-"])
         XCTAssertNil(EasyTierSupervisor.argvRejection(for: argv), "\(argv)")
     }
 

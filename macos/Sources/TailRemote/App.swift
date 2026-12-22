@@ -209,6 +209,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     )
     private var wakeObserver: NSObjectProtocol?
     private var pathMonitor: NWPathMonitor?
+    /// The HTTP overlay allowlist must follow the mesh: a viewer that joins after TailRemote
+    /// started has to be accepted without anyone touching the host window.
+    private var overlayPeerRefreshTask: Task<Void, Never>?
+    static let overlayPeerRefreshInterval: Duration = .seconds(15)
     private let pathMonitorQueue = DispatchQueue(label: "com.reddawn.tailremote.path-monitor", qos: .utility)
     private var lastNetworkPathStatus: NWPath.Status?
 
@@ -255,6 +259,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             LocalKeyStore.remove(at: LocalKeyStore.defaultURL, matching: server.localKey)
         }
         overlayRecovery.stop()
+        stopOverlayPeerRefresh()
         menuDiscoveryGen &+= 1
         pathMonitor?.cancel()
         pathMonitor = nil
@@ -279,6 +284,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private var isOverlayOnline: Bool { host.access?.online == true }
 
+    private func restartOverlayPeerRefresh() {
+        overlayPeerRefreshTask?.cancel()
+        overlayPeerRefreshTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: AppDelegate.overlayPeerRefreshInterval)
+                if Task.isCancelled { break }
+                await self?.refreshOverlayPeerSet()
+            }
+        }
+    }
+
+    private func stopOverlayPeerRefresh() {
+        overlayPeerRefreshTask?.cancel()
+        overlayPeerRefreshTask = nil
+    }
+
+    private func refreshOverlayPeerSet() async {
+        guard host.easyTierConfig.enabled else { return }
+        #if !TAILREMOTE_RELEASE_APP || TAILREMOTE_UI_TEST
+        if UITestHarness.isEnabled(CommandLine.arguments) { return }
+        #endif
+        do {
+            let access = try await EasyTierAccess.connectWithGrace(wasConnected: isOverlayOnline)
+            guard !Task.isCancelled else { return }
+            host.access = access
+            host.networkError = access.problem
+            // bindOverlayListener reuses the existing socket when the address is unchanged and
+            // pushes the fresh peer snapshot into the allowlist in place.
+            await bindOverlayListener()
+        } catch {
+            // Transient (node restarting, CLI timeout): keep the last good allowlist and retry next tick.
+            host.networkError = error.localizedDescription
+        }
+    }
+
     private func executeOverlaySync(logErrors: Bool) async -> Bool {
         let wasConnected = isOverlayOnline
         guard host.easyTierConfig.enabled else {
@@ -286,7 +326,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             host.networkError = nil
             await bindOverlayListener()
             mainWindow?.model.refreshLocal()
-            return false
+            // "Done" rather than "failed": with EasyTier switched off there is nothing to recover,
+            // so the retry loop must stop instead of re-arming on every wake/network event.
+            return true
         }
         do {
             let access = try await EasyTierAccess.connectWithGrace(wasConnected: wasConnected)
@@ -344,6 +386,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let status = EasyTierDaemonClient.shared.stop()
             host.easyTierDaemonRunning = status?.running == true
             host.access = nil
+            stopOverlayPeerRefresh()
             await bindOverlayListener()
             return nil
         }
@@ -360,8 +403,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         host.easyTierDaemonRunning = status?.running == true
         if let message = status?.lastError {
             host.easyTierError = message
+            stopOverlayPeerRefresh()
             return message
         }
+        restartOverlayPeerRefresh()
         await syncOverlayStatus()
         return nil
     }

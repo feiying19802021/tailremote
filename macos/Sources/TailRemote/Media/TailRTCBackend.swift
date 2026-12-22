@@ -454,15 +454,35 @@ final class TailRTCSession {
         return (rc, rc == 0 ? String(cString: answerBuf) : "")
     }
 
-    /// Installs the overlay allowlist before enabling overlay-only mode: the node's subnet plus a
-    /// host route per current peer, so only EasyTier addresses can reach the media socket.
+    /// Installs the overlay allowlist before enabling overlay-only mode: the node's own subnet plus
+    /// a host route per current peer, so only EasyTier addresses can reach the media socket.
     /// Direct (LAN) sessions keep the unrestricted socket, exactly as before.
-    private func applyOverlayRestrictions(rtc: OpaquePointer, options: MediaTransportOfferOptions) {
-        let limit = Int(TAILRTC_OVERLAY_MAX_CIDRS)
-        let cidrs = (options.direct ? [] : options.overlayCIDRs).prefix(limit)
-        guard !cidrs.isEmpty else {
+    /// Fails closed: an offer whose allowlist cannot be installed is refused rather than served
+    /// with the gate disabled.
+    private func applyOverlayRestrictions(rtc: OpaquePointer, options: MediaTransportOfferOptions) throws {
+        guard !options.direct else {
             tailrtc_set_overlay_only(rtc, 0)
             return
+        }
+        let limit = Int(TAILRTC_OVERLAY_MAX_CIDRS)
+        var cidrs: [String] = []
+        func add(_ entry: String) {
+            guard !entry.isEmpty, cidrs.count < limit, !cidrs.contains(entry) else { return }
+            cidrs.append(entry)
+        }
+        // Order matters when the peer set is large: the subnet, then the address of the viewer that
+        // is actually connecting, then the remaining peers - otherwise a >64-peer list could drop
+        // the one host route this session needs.
+        var ordered = options.overlayCIDRs
+        if let viewerIPv4 = options.viewerIPv4, !viewerIPv4.isEmpty {
+            let route = "\(viewerIPv4)/32"
+            if !ordered.contains(route) {
+                ordered.insert(route, at: min(ordered.count, 1))
+            }
+        }
+        for entry in ordered { add(entry) }
+        guard !cidrs.isEmpty else {
+            throw MediaError("No EasyTier overlay addresses are available for this session.")
         }
         let cStrings: [UnsafeMutablePointer<CChar>] = cidrs.compactMap { strdup($0) }
         defer { for ptr in cStrings { free(ptr) } }
@@ -470,10 +490,11 @@ final class TailRTCSession {
         let rc: Int32 = cConstPtrs.withUnsafeBufferPointer { buf in
             tailrtc_set_overlay_cidrs(rtc, buf.baseAddress, Int32(cConstPtrs.count))
         }
-        if rc != 0 {
-            NSLog("TailRemote: rejected EasyTier overlay allowlist (rc=\(rc)); overlay-only mode left off")
+        guard rc == 0 else {
+            NSLog("TailRemote: rejected EasyTier overlay allowlist (rc=\(rc)); refusing the offer")
+            throw MediaError("Could not apply the EasyTier overlay allowlist.")
         }
-        tailrtc_set_overlay_only(rtc, rc == 0 ? 1 : 0)
+        tailrtc_set_overlay_only(rtc, 1)
     }
 
     @MainActor
@@ -503,7 +524,7 @@ final class TailRTCSession {
         }
 
         tailrtc_set_preferred_codec(rtc, wantHEVC ? "H265" : "H264")
-        applyOverlayRestrictions(rtc: rtc, options: options)
+        try applyOverlayRestrictions(rtc: rtc, options: options)
         if let fixedBps {
             tailrtc_set_bitrate_limits(rtc, UInt32(fixedBps), UInt32(fixedBps))
         } else {

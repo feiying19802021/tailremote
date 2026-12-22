@@ -169,7 +169,10 @@ final class DirectSameDeviceTests: XCTestCase {
             local: false, direct: false, directToken: nil,
             clientIP: "10.126.126.9", hostHeader: "10.126.126.10:7443", overlay: true
         ))
-        XCTAssertNotEqual(overlayWake.status, 403, "overlay sessions may wake peers")
+        XCTAssertEqual(overlayWake.status, 403,
+                       "cross-host WoL relay is deferred for EasyTier: overlay viewers get the refusal")
+        let wakeFields = try? JSONSerialization.jsonObject(with: overlayWake.body) as? [String: Any]
+        XCTAssertEqual(wakeFields?["code"] as? String, "wake-relay-unavailable")
 
         let directWake = await host.handle(HostRequest(
             method: "POST", path: "/api/wake", body: wakeBody,

@@ -17,7 +17,8 @@ import Security
 /// or `/api/status`.
 struct EasyTierConfig: Codable, Equatable {
     /// Default EasyTier subnet used for stable virtual-IPv4 derivation and the WebRTC allowlist.
-    static let defaultSubnet = "10.126.126.0/24"
+    static let defaultSubnetPrefix = 24
+    static let defaultSubnet = "10.126.126.0/\(defaultSubnetPrefix)"
     /// Fixed rpc portal so `easytier-cli -p 127.0.0.1:<port>` always reaches the node.
     /// easytier-core binds 0.0.0.0 but only accepts loopback clients unless a wider
     /// `--rpc-portal-whitelist` is configured (rpc_service/api.rs:178, instance/instance.rs:203 in v2.6.4).
@@ -132,7 +133,8 @@ extension EasyTierConfig {
         guard segments.count <= 1 else {
             return "Config server URL may only carry one token segment after host:port."
         }
-        if let token = segments.first, EasyTierConfig.decodeToken(token).isEmpty {
+        if let token = segments.first,
+           EasyTierConfig.decodeToken(token).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return "Config server token is empty."
         }
         return nil
@@ -362,13 +364,14 @@ extension EasyTierConfig {
             args.append(value.hasPrefix("-") ? "\(flag)=\(value)" : flag)
             if !value.hasPrefix("-") { args.append(value) }
         }
-        if mode == .configServer {
-            add("-w", configServerURL)
-        } else {
+        // The network secret and the config-server URL (its token is part of the URL) are NEVER
+        // argv: macOS shows the argv of every process to every local account, so they travel as
+        // ET_NETWORK_SECRET / ET_CONFIG_SERVER environment values instead (`easytier-core --help`:
+        // both flags read those env vars). See `easyTierCoreEnvironment`.
+        // (In config-server mode the server pushes name/secret/peers/address, so the only
+        // parameters left are the rpc portal and an optional MTU.)
+        if mode == .manual {
             add("--network-name", networkName)
-            if !networkSecret.isEmpty {
-                add("--network-secret", networkSecret)
-            }
             if !peers.isEmpty {
                 add("-p", peers.joined(separator: ","))
             }
@@ -384,6 +387,19 @@ extension EasyTierConfig {
             add("--mtu", String(mtu))
         }
         return args
+    }
+
+    /// Environment for the supervised child: the secret-bearing parameters that must not appear in
+    /// argv. 2.6.4 reads ET_CONFIG_SERVER (core.rs `-w`) and ET_NETWORK_SECRET (core.rs
+    /// `--network-secret`), so nothing is lost by keeping them out of the command line.
+    func easyTierCoreEnvironment(networkSecret: String) -> [String: String] {
+        var env: [String: String] = [:]
+        if mode == .configServer {
+            if !configServerURL.isEmpty { env["ET_CONFIG_SERVER"] = configServerURL }
+        } else if !networkSecret.isEmpty {
+            env["ET_NETWORK_SECRET"] = networkSecret
+        }
+        return env
     }
 
     var effectiveHostname: String {

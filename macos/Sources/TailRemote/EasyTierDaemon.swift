@@ -27,12 +27,17 @@ enum EasyTierDaemon {
         let action: Action
         var args: [String] = []
         var fingerprint: String = ""
+        /// Secret-bearing parameters for the child (ET_NETWORK_SECRET / ET_CONFIG_SERVER). They are
+        /// never argv - macOS exposes every process's command line to every local account - and the
+        /// daemon never logs them.
+        var environment: [String: String] = [:]
 
         func encodedLine() -> String? {
             var payload: [String: Any] = [EasyTierDaemon.key: action.rawValue]
             if action == .start || action == .restart {
                 payload["args"] = args
                 payload["fingerprint"] = fingerprint
+                payload["env"] = environment
             }
             guard JSONSerialization.isValidJSONObject(payload),
                   let data = try? JSONSerialization.data(withJSONObject: payload),
@@ -155,12 +160,12 @@ final class EasyTierDaemonClient: @unchecked Sendable {
         return EasyTierDaemon.Status.decode(object)
     }
 
-    func start(args: [String], fingerprint: String) -> EasyTierDaemon.Status? {
-        send(EasyTierDaemon.Request(action: .start, args: args, fingerprint: fingerprint))
+    func start(args: [String], environment: [String: String] = [:], fingerprint: String) -> EasyTierDaemon.Status? {
+        send(EasyTierDaemon.Request(action: .start, args: args, fingerprint: fingerprint, environment: environment))
     }
 
-    func restart(args: [String], fingerprint: String) -> EasyTierDaemon.Status? {
-        send(EasyTierDaemon.Request(action: .restart, args: args, fingerprint: fingerprint))
+    func restart(args: [String], environment: [String: String] = [:], fingerprint: String) -> EasyTierDaemon.Status? {
+        send(EasyTierDaemon.Request(action: .restart, args: args, fingerprint: fingerprint, environment: environment))
     }
 
     func stop() -> EasyTierDaemon.Status? {
@@ -201,7 +206,7 @@ enum EasyTierSupervisor {
     /// patched app, a stale build, or a forged control frame from driving root-level flags such as
     /// `--listeners`, `--vpn-portal`, `--accept-dns` or `-d/--daemon`.
     static let allowedCoreFlags: Set<String> = [
-        "-w", "--network-name", "--network-secret", "-p", "-i", "--hostname", "-r", "--mtu"
+        "--network-name", "-p", "-i", "--hostname", "-r", "--mtu"
     ]
 
     /// Returns a human-readable reason when argv is not a sequence of `flag` / `flag value` pairs
@@ -296,6 +301,11 @@ enum EasyTierSupervisor {
             NSLog("TailRemote daemon: cannot create %@", directory)
             return false
         }
+        // The daemon runs as root: re-assert the staging directory's own ownership and mode every
+        // sync, so an inherited group-writable /usr/local (Homebrew on Intel) can never make the
+        // exec path user-writable.
+        _ = Darwin.chown(directory, 0, 0)
+        _ = Darwin.chmod(directory, mode_t(0o755))
         var refreshed = false
         let ourTeam = ourTeamIdentifier()
         for name in [coreFileName, cliFileName] {
@@ -350,7 +360,10 @@ enum EasyTierSupervisor {
         private let lock = NSLock()
         private var process: Process?
         private var args: [String] = []
+        private var childEnvironment: [String: String] = [:]
         private var fingerprint = ""
+        private var consecutiveShortExits = 0
+        static let maxConsecutiveShortExits = 5
         private var desiredRunning = false
         private var restarts = 0
         private var lastError: String?
@@ -615,7 +628,25 @@ enum EasyTierSupervisor {
             if expected { process = nil }
             let uptime = ProcessInfo.processInfo.systemUptime
             let stable = uptime - startedAt > Self.stableRuntime
-            if stable { restarts = 0 }
+            if stable {
+                restarts = 0
+                consecutiveShortExits = 0
+            } else if expected {
+                consecutiveShortExits &+= 1
+            }
+            if expected && consecutiveShortExits >= Self.maxConsecutiveShortExits {
+                // Repeated instant exits are a configuration fault, not a transient one: measured
+                // against 2.6.4, "Address already in use" (another EasyTier node owns 11010) or an
+                // unusable TUN makes core exit within moments. Stop the root-side respawn loop and
+                // tell the app why, instead of churning TUN devices and the log file forever.
+                desiredRunning = false
+                restartTask?.cancel()
+                restartTask = nil
+                lastError = "EasyTier keeps stopping as soon as it starts. Another EasyTier node may already run on this Mac (listener port 11010), or the configuration is invalid. Fix it and re-enable EasyTier."
+                lock.unlock()
+                NSLog("TailRemote daemon: easytier-core gave up after %d short runs", consecutiveShortExits)
+                return
+            }
             let shouldRestart = desiredRunning && expected
             lock.unlock()
 

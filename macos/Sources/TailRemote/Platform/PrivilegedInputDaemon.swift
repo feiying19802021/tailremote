@@ -534,7 +534,8 @@ enum PrivilegedInputDaemon {
                 EasyTierSupervisor.shared.handle(EasyTierDaemon.Request(
                     action: EasyTierDaemon.Action(rawValue: (message[EasyTierDaemon.key] as? String) ?? "") ?? .status,
                     args: (message["args"] as? [String]) ?? [],
-                    fingerprint: (message["fingerprint"] as? String) ?? ""
+                    fingerprint: (message["fingerprint"] as? String) ?? "",
+                    environment: (message["env"] as? [String: String]) ?? [:]
                 ))
             }
         )

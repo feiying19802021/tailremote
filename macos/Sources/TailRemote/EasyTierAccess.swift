@@ -160,6 +160,10 @@ struct EasyTierAccess: Sendable {
         let peerID: UInt32
         let hostname: String
         let ipv4: String?
+        /// Prefix length reported with `ipv4_addr` ("10.126.126.1/24" -> 24). This is the node's
+        /// real overlay subnet; the WebRTC/HTTP allowlists must use it rather than a range derived
+        /// from all peers, which would silently widen the gate to whatever else is nearby.
+        let prefix: Int?
         let version: String
         let proxyCIDRs: [String]
         let instanceID: String
@@ -220,7 +224,7 @@ struct EasyTierAccess: Sendable {
         guard let url = URL(string: "http://\(ipv4):\(remotePort)") else {
             throw AccessError.noVirtualAddress
         }
-        let subnet = subnetFor(addresses: [ipv4] + snapshot.peers.compactMap(\.ipv4))
+        let subnet = "\(ipv4)/\(snapshot.node.prefix ?? EasyTierConfig.defaultSubnetPrefix)"
         // The node's own virtual addresses: easytier-cli only reports an IPv4 for the local node
         // (api_instance.proto:93), so the IPv4 stays the single SDP host candidate for overlay sessions.
         let addresses = [ipv4]
@@ -234,30 +238,6 @@ struct EasyTierAccess: Sendable {
             healthy: !snapshot.peers.isEmpty,
             problem: snapshot.peers.isEmpty ? AccessError.noPeers.errorDescription : nil
         )
-    }
-
-    /// Smallest CIDR covering the node address and every peer address, used for the subnet field,
-    /// the WebRTC allowlist and the overlay peer set. Falls back to the configured subnet.
-    private static func subnetFor(addresses: [String]) -> String? {
-        let parsed = addresses.compactMap(EasyTierConfig.parseIPv4)
-        guard !parsed.isEmpty else { return nil }
-        var commonPrefix = 32
-        let first = parsed[0]
-        for value in parsed.dropFirst() {
-            let xor = first ^ value
-            var bits = 32
-            if xor != 0 {
-                bits = 0
-                var mask: UInt32 = 0x8000_0000
-                while mask != 0, (xor & mask) == 0 {
-                    bits += 1
-                    mask >>= 1
-                }
-            }
-            commonPrefix = min(commonPrefix, bits)
-        }
-        let mask = EasyTierConfig.subnetMask(commonPrefix)
-        return "\(EasyTierConfig.formatIPv4(first & mask))/\(commonPrefix)"
     }
 
     static func snapshot(cli: String? = nil, rpcPortal: String = rpcPortalAddress) throws -> Snapshot {
@@ -284,6 +264,7 @@ struct EasyTierAccess: Sendable {
             peerID: UInt32(truncatingIfNeeded: EasyTierAccess.integer(from: nodeObject["peer_id"]) ?? 0),
             hostname: (nodeObject["hostname"] as? String) ?? "",
             ipv4: EasyTierAccess.address(from: nodeObject["ipv4_addr"] as? String),
+            prefix: EasyTierAccess.prefix(from: nodeObject["ipv4_addr"] as? String),
             version: (nodeObject["version"] as? String) ?? "",
             proxyCIDRs: (nodeObject["proxy_cidrs"] as? [String]) ?? [],
             instanceID: (nodeObject["inst_id"] as? String) ?? "",
@@ -379,6 +360,16 @@ struct EasyTierAccess: Sendable {
         return raw
     }
 
+    /// Prefix length of a `address/prefix` string, nil when absent or unparsable.
+    static func prefix(from text: String?) -> Int? {
+        guard let raw = text?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let slash = raw.firstIndex(of: "/"),
+              let value = Int(raw[raw.index(after: slash)...]),
+              (0...128).contains(value)
+        else { return nil }
+        return value
+    }
+
     private static func cost(from row: [String: Any]) -> Int? {
         if let numeric = EasyTierAccess.integer(from: row["path_len"]) ?? EasyTierAccess.integer(from: row["cost"]) { return numeric }
         guard let text = row["cost"] as? String else { return nil }
@@ -468,8 +459,11 @@ struct EasyTierAccess: Sendable {
         return hasTrustedParentDirectories(for: resolved, uid: uid)
     }
 
-    /// Stricter check used by the root daemon before it forks the privileged child: the binary and
-    /// its whole parent chain must be root:wheel owned with no group/world write.
+    /// Stricter check used by the root daemon before it forks the privileged child: the binary
+    /// itself must be root-owned (wheel group allowed) and non-writable by group/world, and no
+    /// directory on the path may be group/world writable. Parent ownership is deliberately NOT
+    /// required: on Intel Macs Homebrew owns /usr/local with the admin user, and the staging
+    /// directory is created and re-chowned by the root daemon itself.
     static func isTrustedRootExecutable(at path: String) -> Bool {
         guard path.hasPrefix("/") else { return false }
         var walking = URL(fileURLWithPath: path).standardizedFileURL.path
@@ -477,7 +471,7 @@ struct EasyTierAccess: Sendable {
             var st = stat()
             guard Darwin.lstat(walking, &st) == 0 else { return false }
             if walking != path {
-                guard (st.st_mode & S_IFMT) == S_IFDIR, st.st_uid == 0, (st.st_mode & 0o022) == 0 else { return false }
+                guard (st.st_mode & S_IFMT) == S_IFDIR, (st.st_mode & 0o022) == 0 else { return false }
             }
             if walking == "/" { break }
             let parent = URL(fileURLWithPath: walking).deletingLastPathComponent().path

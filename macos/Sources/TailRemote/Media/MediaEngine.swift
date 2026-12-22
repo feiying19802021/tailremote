@@ -13,6 +13,9 @@ struct MediaTransportOfferOptions {
     var hostIPs: [String]
     /// Overlay CIDRs (node subnet + peer /32s) installed as the tailrtc ICE allowlist.
     var overlayCIDRs: [String] = []
+    /// Address of the viewer opening this session, kept separately so a peer set larger than the
+    /// allowlist cap can never push its host route out.
+    var viewerIPv4: String? = nil
     var direct: Bool = false
     var fixedBenchmarkBitrateBps: Int? = nil
 }
@@ -273,6 +276,7 @@ final class MediaEngine {
                 audio: audio,
                 hostIPs: hostIPs,
                 overlayCIDRs: overlayCIDRs,
+                viewerIPv4: viewer?.ipv4,
                 direct: direct,
                 fixedBenchmarkBitrateBps: fixedRateBps
             )

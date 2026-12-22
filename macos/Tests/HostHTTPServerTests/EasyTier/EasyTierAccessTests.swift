@@ -157,7 +157,9 @@ final class EasyTierAccessTests: XCTestCase {
         let link = try XCTUnwrap(try access.cachedLink(from: "10.126.126.7"))
         XCTAssertEqual(link.viewer.id, 111)
         XCTAssertEqual(link.hostIPs, ["10.126.126.21"])
-        XCTAssertNil(try access.cachedLink(from: nil))
+        XCTAssertThrowsError(try access.cachedLink(from: nil)) { error in
+            XCTAssertEqual((error as? PlatformError)?.status, 409)
+        }
         XCTAssertThrowsError(try access.cachedLink(from: "10.126.126.21")) { error in
             XCTAssertEqual((error as? PlatformError)?.status, 409)
         }

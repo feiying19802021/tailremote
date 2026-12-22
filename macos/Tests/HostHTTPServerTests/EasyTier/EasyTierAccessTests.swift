@@ -528,6 +528,33 @@ final class EasyTierAccessTests: XCTestCase {
         ])
     }
 
+    /// Turning EasyTier off is reported as "connected" by the sync (there is nothing to retry
+    /// against), so the recovery loop must end instead of spinning on a disabled transport.
+    @MainActor
+    func testRecoveryStopsWhenThereIsNothingToRecover() async {
+        var attempts = 0
+        let first = expectation(description: "first sync")
+        let controller = EasyTierRecoveryController(
+            wakeDelay: .milliseconds(2),
+            networkDebounceDelay: .milliseconds(1),
+            fastRetryInterval: .milliseconds(5),
+            fastRetryCount: 3,
+            slowRetryInterval: .milliseconds(30),
+            sync: {
+                attempts += 1
+                first.fulfill()
+                return true
+            },
+            sleep: { _ in await Task.yield() }
+        )
+        controller.updateConnectionState(connected: false)
+        await fulfillment(of: [first], timeout: 2.0)
+        // Enough passes to have scheduled several fast retries if the loop had stayed alive.
+        for _ in 0..<200 { await Task.yield() }
+        XCTAssertEqual(attempts, 1, "a disabled overlay leaves no retry loop behind")
+        XCTAssertFalse(controller.isRecovering)
+    }
+
     @MainActor
     func testRecoveryWakeDelaysThenRetriesUntilConnected() async {
         var sleeps: [Duration] = []

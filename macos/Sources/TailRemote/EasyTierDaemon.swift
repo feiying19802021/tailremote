@@ -179,6 +179,37 @@ final class EasyTierDaemonClient: @unchecked Sendable {
 
 /// Root-side supervisor for the `easytier-core` child. Lives inside `TailRemote --daemon`.
 enum EasyTierSupervisor {
+    /// Environment for the supervised child: the daemon's own environment plus the secret values the
+    /// app sent (`ET_NETWORK_SECRET` / `ET_CONFIG_SERVER`). Returns nil when there are no secrets so
+    /// `Process` keeps inheriting the parent environment unchanged.
+    static func mergedEnvironment(base: [String: String], secrets: [String: String]) -> [String: String]? {
+        guard !secrets.isEmpty else { return nil }
+        return base.merging(secrets) { _, replacement in replacement }
+    }
+
+    /// Counts child exits that happened before the run was considered stable. Repeated instant exits
+    /// are a configuration fault, not a transient one - measured against 2.6.4, "Address already in
+    /// use" (another EasyTier node owns the listener port) or an unusable TUN makes `easytier-core`
+    /// exit within moments - so after `maxConsecutiveShortExits` the supervisor stops respawning and
+    /// reports instead of churning TUN devices and the log forever. A run that stayed up resets it.
+    struct ExitLedger {
+        static let maxConsecutiveShortExits = 5
+        private(set) var consecutiveShortExits = 0
+        private(set) var gaveUp = false
+
+        /// `stable`: the process survived longer than the stable-runtime window.
+        /// `expected`: the exit came from the process the supervisor still considers current
+        /// (a late handler from an already-replaced child must not change policy).
+        mutating func record(stable: Bool, expected: Bool) {
+            if stable {
+                consecutiveShortExits = 0
+                gaveUp = false
+            } else if expected {
+                consecutiveShortExits &+= 1
+                if consecutiveShortExits >= Self.maxConsecutiveShortExits { gaveUp = true }
+            }
+        }
+    }
     static let shared = Supervisor()
 
     /// Where `macos/build.sh` stages the pinned binaries inside the app bundle.
@@ -362,8 +393,7 @@ enum EasyTierSupervisor {
         private var args: [String] = []
         private var childEnvironment: [String: String] = [:]
         private var fingerprint = ""
-        private var consecutiveShortExits = 0
-        static let maxConsecutiveShortExits = 5
+        private var exits = EasyTierSupervisor.ExitLedger()
         private var desiredRunning = false
         private var restarts = 0
         private var lastError: String?
@@ -598,6 +628,10 @@ enum EasyTierSupervisor {
             task.executableURL = URL(fileURLWithPath: executable)
             lock.lock()
             task.arguments = args
+            // The secret-bearing parameters travel here, not in argv. `Process.environment` replaces
+            // the whole environment, so start from the daemon's and layer the secrets on top.
+            task.environment = EasyTierSupervisor.mergedEnvironment(base: ProcessInfo.processInfo.environment,
+                                                     secrets: childEnvironment)
             startedAt = ProcessInfo.processInfo.systemUptime
             process = task
             lock.unlock()
@@ -628,13 +662,9 @@ enum EasyTierSupervisor {
             if expected { process = nil }
             let uptime = ProcessInfo.processInfo.systemUptime
             let stable = uptime - startedAt > Self.stableRuntime
-            if stable {
-                restarts = 0
-                consecutiveShortExits = 0
-            } else if expected {
-                consecutiveShortExits &+= 1
-            }
-            if expected && consecutiveShortExits >= Self.maxConsecutiveShortExits {
+            exits.record(stable: stable, expected: expected)
+            if stable { restarts = 0 }
+            if expected && exits.gaveUp {
                 // Repeated instant exits are a configuration fault, not a transient one: measured
                 // against 2.6.4, "Address already in use" (another EasyTier node owns 11010) or an
                 // unusable TUN makes core exit within moments. Stop the root-side respawn loop and
@@ -644,7 +674,7 @@ enum EasyTierSupervisor {
                 restartTask = nil
                 lastError = "EasyTier keeps stopping as soon as it starts. Another EasyTier node may already run on this Mac (listener port 11010), or the configuration is invalid. Fix it and re-enable EasyTier."
                 lock.unlock()
-                NSLog("TailRemote daemon: easytier-core gave up after %d short runs", consecutiveShortExits)
+                NSLog("TailRemote daemon: easytier-core gave up after %d short runs", exits.consecutiveShortExits)
                 return
             }
             let shouldRestart = desiredRunning && expected

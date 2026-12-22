@@ -390,7 +390,12 @@ final class HostController {
                 "deviceType": Self.localDeviceType,
                 "viewing": media.hasViewer(address: req.clientIP),
             ]
-            if !req.direct {
+            // Every physical NIC's MAC is not discovery data. `GET /` and `GET /api/control-state`
+            // answer on the overlay without the passcode so TailRemote hosts can find each other, and
+            // `/api/device` is how the WoL cache gets filled - but an unpaired EasyTier node that
+            // learns this machine's virtual IP must not get a map of its LAN. Loopback (the panel and
+            // the CLI) and any address that has proven the passcode do.
+            if !req.direct, req.local || req.paired {
                 devicePayload["lan"] = WakeOnLAN.activeLANInterfaces().map(\.dictionary)
             }
             return devicePayload

@@ -39,7 +39,8 @@ final class EasyTierListenerAuthTests: XCTestCase {
                     "overlay": request.overlay,
                     "clientIP": request.clientIP ?? "",
                     "host": request.hostHeader ?? "",
-                    "token": request.directToken ?? ""
+                    "token": request.directToken ?? "",
+                    "paired": request.paired
                 ])
             },
             createUpload: { _, _, _, _, _, _ in throw SocketFailure("unused") },
@@ -119,6 +120,25 @@ final class EasyTierListenerAuthTests: XCTestCase {
         // A host that is not a current peer cannot enumerate devices this way.
         try await configureOverlay(peers: ["10.126.126.44"], selfIPv4s: [selfIP])
         XCTAssertEqual(try request("/api/device").status, 403)
+    }
+
+    /// `GET /api/device` answers on the overlay without a passcode so hosts can find each other, but
+    /// the LAN/MAC payload behind it is pairing-only: it appears once this address has proven the
+    /// passcode, and keeps appearing for later unpaired-looking probes from the same address.
+    func testPasscodeVisitPairsTheOverlayAddressForThePayload() async throws {
+        try await configureOverlay(peers: [peerIP], selfIPv4s: [selfIP])
+        let probe = try request("/api/device")
+        XCTAssertEqual(probe.status, 200)
+        XCTAssertEqual(probe.json["paired"] as? Bool, false, "a discovery probe may not see the LAN payload")
+
+        let authenticated = try withCookie()
+        XCTAssertEqual(authenticated.status, 200)
+        XCTAssertEqual(authenticated.json["paired"] as? Bool, true, "a session that proved the passcode may")
+
+        let afterVisit = try request("/api/device")
+        XCTAssertEqual(afterVisit.status, 200)
+        XCTAssertEqual(afterVisit.json["paired"] as? Bool, true,
+                       "the address stays paired, which is what lets the Wake-on-LAN cache fill after a real visit")
     }
 
     func testMutatingControlStateStillRequiresThePasscode() async throws {

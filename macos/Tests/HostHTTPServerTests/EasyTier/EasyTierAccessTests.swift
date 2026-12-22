@@ -112,6 +112,43 @@ final class EasyTierAccessTests: XCTestCase {
     }
 
     // MARK: - Snapshot parsing
+    func testOverlaySubnetIsTheNodesOwnPrefixNotARangeAcrossPeers() throws {
+        // Peers that live outside this node's subnet (a second EasyTier network, a proxied CIDR) must
+        // not drag the WebRTC/HTTP address gate out to a supernet: the gate is the node's own subnet
+        // plus one /32 per peer.
+        let farPeers = """
+        [
+          {"cidr":"10.126.126.21/32","ipv4":"10.126.126.21","hostname":"studio-mac","cost":"Local",
+           "lat_ms":"-","loss_rate":"-","rx_bytes":"-","tx_bytes":"-","tunnel_proto":"-","nat_type":"Unknown",
+           "id":"20250101","version":"2.6.4"},
+          {"cidr":"10.10.11.20/32","ipv4":"10.10.11.20","hostname":"office-lan","cost":"p2p",
+           "lat_ms":"1.10","loss_rate":"0.0%","rx_bytes":"1 kB","tx_bytes":"2 kB",
+           "tunnel_proto":"udp","nat_type":"FullCone","id":"333","version":"2.6.4"},
+          {"cidr":"100.64.0.5/32","ipv4":"100.64.0.5","hostname":"old-tailscale","cost":"relay(1)",
+           "lat_ms":"20.00","loss_rate":"0.5%","rx_bytes":"3 kB","tx_bytes":"4 kB",
+           "tunnel_proto":"udp","nat_type":"Symmetric","id":"444","version":"2.6.4"}
+        ]
+        """
+        let cli = try makeFakeCLI(node: nodeJSON, peers: farPeers, routes: routeJSON)
+        let access = try EasyTierAccess.configure(cli: cli)
+
+        XCTAssertEqual(access.subnet, "10.126.126.21/24", "the prefix comes from easytier-cli's own ipv4_addr")
+        let cidrs = access.overlayCIDRs
+        XCTAssertEqual(cidrs.first, "10.126.126.21/24")
+        XCTAssertTrue(cidrs.contains("10.10.11.20/32"))
+        XCTAssertTrue(cidrs.contains("100.64.0.5/32"))
+        XCTAssertFalse(cidrs.contains { $0.hasPrefix("10.0.0.0") || $0.hasPrefix("0.0.0.0") },
+                       "no supernet, and never the whole space")
+        XCTAssertFalse(cidrs.contains { $0.hasSuffix("/8") || $0.hasSuffix("/16") })
+    }
+
+    func testNodePrefixIsRespectedWhenEasyTierRunsAWiderSubnet() throws {
+        let wideNode = nodeJSON.replacingOccurrences(of: "\"10.126.126.21/24\"", with: "\"10.126.126.21/16\"")
+        let cli = try makeFakeCLI(node: wideNode, peers: peerJSON, routes: routeJSON)
+        let access = try EasyTierAccess.configure(cli: cli)
+        XCTAssertEqual(access.subnet, "10.126.126.21/16", "EasyTier decides the network size; the gate follows it")
+    }
+
 
     func testFakeCLISnapshotParsesNodeAndPeers() throws {
         let cli = try makeFakeCLI(node: nodeJSON, peers: peerJSON, routes: routeJSON)

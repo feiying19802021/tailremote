@@ -1,6 +1,6 @@
 {
   "version": "2.6.4",
-  "comment": "EasyTier binaries shipped inside TailRemote. scripts/easytier/fetch.{sh,ps1} download these release assets, verify sha256, and stage only the listed members. Bumping the version requires re-hashing every asset: the runtime refuses to launch a staged binary whose hash does not match this file.",
+  "comment": "EasyTier binaries shipped inside TailRemote. sha256 is the hash of the whole release ASSET (the .tar.xz / .zip), verified by scripts/easytier/fetch.{sh,ps1} at build time, which stage only the listed members. Bumping the version means re-hashing every asset. This file is the build-time pin, not a runtime gate: at run time the host accepts a bundled tool only if it carries our Developer ID team signature, and the root service execs only its own root-owned copy under /usr/local/libexec/tailremote (Windows: the service\u0027s Program Files copy). The file ships in the bundle so an install can be audited for which EasyTier version it carries.",
   "targets": {
     "macos-aarch64": {
       "asset": "easytier-macos-aarch64-v2.6.4.zip",

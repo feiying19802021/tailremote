@@ -72,6 +72,12 @@ http://10.126.126.41:7443/t/<token>
 - WebRTC media uses the virtual address as its only ICE candidate, so `tcp:7443` **and** UDP through
   the mesh must be allowed; if the picture stalls at *checking*, check the host firewall and any
   EasyTier ACLs.
+- Two identity routes (`GET /` and `GET /api/control-state`) answer on the mesh **without** a passcode
+  so TailRemote hosts can find each other, but the LAN payload (`/api/device`'s `lan` list - every
+  physical NIC and its MAC, used to seed Wake-on-LAN) is only sent to an address that has proven the
+  share passcode, and stays trusted for 30 days after that. So the first remote-control visit to a
+  machine is what teaches your host its MAC; before that, wake is unavailable for it rather than
+  silently mapping your office network for any node that guesses the virtual IP.
 
 ## Diagnostics
 

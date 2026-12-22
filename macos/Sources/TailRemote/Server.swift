@@ -15,6 +15,10 @@ struct HostRequest: Sendable {
     let query: [String: String]
     /// Request arrived on the EasyTier overlay listener (bound to the node's virtual IPv4).
     let overlay: Bool
+    /// This connection may see the pairing-only payload (LAN interfaces for Wake-on-LAN): it either
+    /// proved the share passcode now (valid cookie / ?token= / POST /api/auth) or comes from an
+    /// overlay address that proved it before. Unpaired discovery probes must not.
+    let paired: Bool
 
     init(
         method: String,
@@ -26,7 +30,8 @@ struct HostRequest: Sendable {
         clientIP: String?,
         hostHeader: String?,
         query: [String: String] = [:],
-        overlay: Bool = false
+        overlay: Bool = false,
+        paired: Bool = false
     ) {
         self.method = method
         self.path = path
@@ -38,6 +43,7 @@ struct HostRequest: Sendable {
         self.hostHeader = hostHeader
         self.query = query
         self.overlay = overlay
+        self.paired = paired
     }
 }
 
@@ -119,6 +125,31 @@ actor HostHTTPServer {
     private var overlayConfig = OverlayListenerConfig()
     /// Live overlay peer addresses; refreshed without rebinding the listener.
     private var overlayPeerIPv4s: Set<String> = []
+    /// Overlay addresses that have proven the share passcode, with the time they did. `GET /` and
+    /// `GET /api/control-state` answer on the overlay without a passcode so TailRemote hosts can find
+    /// each other, but the LAN/MAC payload behind `/api/device` is pairing-only: an unpaired EasyTier
+    /// node that learns this machine's virtual IP must not get a map of its LAN. An address stays
+    /// paired for 30 days, which is what keeps the Wake-on-LAN cache fillable after a real visit.
+    private var overlayPairedAddresses: [String: Date] = [:]
+    static let overlayPairingLifetime: TimeInterval = 30 * 24 * 60 * 60
+
+    func isOverlayPaired(_ address: String, now: Date = Date()) -> Bool {
+        guard let pairedAt = overlayPairedAddresses[address] else { return false }
+        if now.timeIntervalSince(pairedAt) > Self.overlayPairingLifetime {
+            overlayPairedAddresses.removeValue(forKey: address)
+            return false
+        }
+        return true
+    }
+
+    func pairOverlayAddress(_ address: String, at date: Date = Date()) {
+        guard !address.isEmpty else { return }
+        overlayPairedAddresses[address] = date
+        if overlayPairedAddresses.count > 64 {
+            let oldest = overlayPairedAddresses.sorted { $0.value < $1.value }.prefix(overlayPairedAddresses.count - 64)
+            for (stale, _) in oldest { overlayPairedAddresses.removeValue(forKey: stale) }
+        }
+    }
     private var overlayGeneration: UInt64 = 0
     private var authFailures: [String: [Date]] = [:]
 
@@ -318,7 +349,7 @@ actor HostHTTPServer {
         }
         let origin = "http://" + host
         return await response(to: request, local: local, direct: false, overlay: false,
-                              origin: origin, clientIP: request.clientIP, hostHeader: host)
+                              origin: origin, clientIP: request.clientIP, hostHeader: host, paired: local)
     }
 
     // MARK: - EasyTier overlay listener
@@ -520,8 +551,10 @@ actor HostHTTPServer {
             }
             if DirectNetworkConfig.tokenMatches(queryToken, expected: token) {
                 clearAuthFailures(peerIP)
+                if kind == .overlay { pairOverlayAddress(peerIP) }
                 let base = await response(to: request, local: false, direct: kind == .direct, overlay: kind == .overlay,
-                                          origin: origin, clientIP: peerIP, hostHeader: host, inlineStatus: true)
+                                          origin: origin, clientIP: peerIP, hostHeader: host, inlineStatus: true,
+                                          paired: true)
                 return makeBootstrapResponse(base: base, path: request.path, token: token)
             }
             recordAuthFailure(peerIP)
@@ -543,6 +576,7 @@ actor HostHTTPServer {
             }
             if !token.isEmpty && DirectNetworkConfig.constantTimeEqual(cookieValue, token) {
                 authenticated = true
+                if kind == .overlay { pairOverlayAddress(peerIP) }
             } else {
                 recordAuthFailure(peerIP)
                 if let retryAfter = rateLimitRetryAfter(peerIP) {
@@ -558,7 +592,8 @@ actor HostHTTPServer {
         }
 
         let resp = await response(to: request, local: false, direct: kind == .direct, overlay: kind == .overlay,
-                                  origin: origin, clientIP: peerIP, hostHeader: host, inlineStatus: authenticated)
+                                  origin: origin, clientIP: peerIP, hostHeader: host, inlineStatus: authenticated,
+                                  paired: authenticated)
         if clearStaleCookie {
             var respHeaders = resp.headers
             respHeaders["set-cookie"] = makeClearDirectCookie()
@@ -679,6 +714,7 @@ actor HostHTTPServer {
             return .error("Incorrect passcode.", status: 401, authRequired: true)
         }
         clearAuthFailures(peerIP)
+        if kind == .overlay { pairOverlayAddress(peerIP) }
         do {
             return try .json(["ok": true], status: 200, extraHeaders: [
                 "Set-Cookie": makeDirectCookie(token: expected)
@@ -845,7 +881,7 @@ actor HostHTTPServer {
         return inlined.data(using: .utf8)!
     }
 
-    private func response(to request: HTTPRequest, local: Bool, direct: Bool, overlay: Bool, origin: String, clientIP: String?, hostHeader: String?, inlineStatus: Bool = true) async -> HostResponse {
+    private func response(to request: HTTPRequest, local: Bool, direct: Bool, overlay: Bool, origin: String, clientIP: String?, hostHeader: String?, inlineStatus: Bool = true, paired: Bool = false) async -> HostResponse {
         if request.path == "/api/files/upload" && request.method == "POST" {
             guard originMatches(request.headers["origin"], expected: origin) else {
                 return .error("Open this action from TailRemote.", status: 403)
@@ -873,7 +909,8 @@ actor HostHTTPServer {
                     clientIP: clientIP,
                     hostHeader: hostHeader,
                     query: request.query,
-                    overlay: overlay
+                    overlay: overlay,
+                    paired: paired || (overlay && isOverlayPaired(clientIP ?? ""))
                 )
                 return try await handler(input)
             } catch HTTPBodyError.payloadTooLarge {

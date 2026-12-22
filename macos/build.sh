@@ -82,9 +82,12 @@ cp Packaging/com.reddawn.tailremote.daemon.plist "$app/Contents/Library/LaunchDa
 cp "$products/TailRemote" "$app/Contents/MacOS/"
 rsync -a --delete ../web/ "$app/Contents/Resources/Web/"
 
-# Ship the pinned EasyTier node binaries inside the bundle. The root LaunchDaemon
-# re-verifies them against Contents/Resources/EasyTier/version.json before it will
-# run them, so the pin has to travel with the app.
+# Ship the pinned EasyTier node binaries inside the bundle. fetch.sh verified the
+# release asset's sha256 against ../shared/easytier/version.json when it staged them;
+# at run time the root LaunchDaemon execs only its own root-owned copy under
+# /usr/local/libexec/tailremote, re-staging it whenever the bundle copy changes and
+# refusing any binary that is not signed by our Developer ID team. The pin travels
+# with the app so an installer can audit which EasyTier version it carries.
 easytier_target="macos-$( [[ "$arch" == "arm64" ]] && printf aarch64 || printf "$arch" )"
 ../scripts/easytier/fetch.sh --target "$easytier_target" --dest "$app/Contents/Resources/EasyTier"
 

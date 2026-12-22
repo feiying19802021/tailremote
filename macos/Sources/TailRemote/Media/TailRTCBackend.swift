@@ -459,11 +459,10 @@ final class TailRTCSession {
     /// Direct (LAN) sessions keep the unrestricted socket, exactly as before.
     /// Fails closed: an offer whose allowlist cannot be installed is refused rather than served
     /// with the gate disabled.
-    private func applyOverlayRestrictions(rtc: OpaquePointer, options: MediaTransportOfferOptions) throws {
-        guard !options.direct else {
-            tailrtc_set_overlay_only(rtc, 0)
-            return
-        }
+    /// The CIDR set handed to tailrtc for one overlay session. An empty list throws rather than
+    /// installing no restriction: an overlay session with no address filter would accept ICE from any
+    /// address on the machine, which is exactly what the overlay mode exists to prevent (fail closed).
+    static func overlayICEAllowlist(overlayCIDRs: [String], viewerIPv4: String?) throws -> [String] {
         let limit = Int(TAILRTC_OVERLAY_MAX_CIDRS)
         var cidrs: [String] = []
         func add(_ entry: String) {
@@ -473,8 +472,8 @@ final class TailRTCSession {
         // Order matters when the peer set is large: the subnet, then the address of the viewer that
         // is actually connecting, then the remaining peers - otherwise a >64-peer list could drop
         // the one host route this session needs.
-        var ordered = options.overlayCIDRs
-        if let viewerIPv4 = options.viewerIPv4, !viewerIPv4.isEmpty {
+        var ordered = overlayCIDRs
+        if let viewerIPv4, !viewerIPv4.isEmpty {
             let route = "\(viewerIPv4)/32"
             if !ordered.contains(route) {
                 ordered.insert(route, at: min(ordered.count, 1))
@@ -484,6 +483,16 @@ final class TailRTCSession {
         guard !cidrs.isEmpty else {
             throw MediaError("No EasyTier overlay addresses are available for this session.")
         }
+        return cidrs
+    }
+
+    private func applyOverlayRestrictions(rtc: OpaquePointer, options: MediaTransportOfferOptions) throws {
+        guard !options.direct else {
+            tailrtc_set_overlay_only(rtc, 0)
+            return
+        }
+        let cidrs = try Self.overlayICEAllowlist(overlayCIDRs: options.overlayCIDRs,
+                                                 viewerIPv4: options.viewerIPv4)
         let cStrings: [UnsafeMutablePointer<CChar>] = cidrs.compactMap { strdup($0) }
         defer { for ptr in cStrings { free(ptr) } }
         let cConstPtrs: [UnsafePointer<CChar>?] = cStrings.map { UnsafePointer($0) }

@@ -1,22 +1,16 @@
-// DPAPI (CryptProtectData / CRYPTPROTECT_LOCAL_SYSTEM) is only declared by wincrypt.h for
-// Vista+ SDK guards, and this target does not set _WIN32_WINNT itself - pin it before any
-// header can pull the SDK defaults in.
-#ifndef _WIN32_WINNT
-#define _WIN32_WINNT 0x0A00
-#endif
-#ifndef NTDDI_VERSION
-#define NTDDI_VERSION 0x0A000000
-#endif
+// Include order follows the Windows SDK idiom: winsock2 before windows.h, then wincrypt.h for
+// the DPAPI calls below (CryptProtectData/CryptUnprotectData). windows.h's crypt32 surface is
+// trimmed by WIN32_LEAN_AND_MEAN (set by the media target), so the explicit include is required.
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <wincrypt.h>
+#include <iphlpapi.h>
 #include "EasyTierConfig.h"
 #include "Preferences.h"
 #include "SettingsStore.h"
 #include "WakeOnLAN.h"
 #include "I18n.h"
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#include <windows.h>
-#include <iphlpapi.h>
-#include <wincrypt.h>
 #include "WinFs.h"
 #include <algorithm>
 #include <cctype>
@@ -163,8 +157,7 @@ std::string protect(std::string_view plain) {
     // and by the user who wrote it, which covers both the service and portable modes.
     const BOOL ok = CryptProtectData(&in, L"TailRemote EasyTier", &ent, nullptr, nullptr,
                                      CRYPTPROTECT_UI_FORBIDDEN | CRYPTPROTECT_LOCAL_SYSTEM, &out);
-    if (!ok || !out.pbData) return {};
-    std::string encoded;
+    if (!ok || !out.pbData) return {};    std::string encoded;
     encoded.reserve(out.cbData * 2);
     static constexpr char kHex[] = "0123456789abcdef";
     for (DWORD i = 0; i < out.cbData; ++i) {

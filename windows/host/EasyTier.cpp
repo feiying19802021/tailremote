@@ -685,7 +685,7 @@ void writeOverlayStatus(MutJsonVal out, const Config& cfg, const Overlay& overla
        .set("version", overlay.version)
        .set("instanceId", overlay.instanceId)
        .set("peers", static_cast<int>(overlay.peers.size()));
-    // Only ever the redacted form: the config-server token stays inside DPAPI.
+    // Only ever the redacted form: the config-server token stays in the ACL-protected sidecar.
     out.set("configServerUrl", redactConfigServerUrl(cfg.configServerUrl));
     if (includeToken) {
         out.set("autoIpv4", overlay.autoIpv4);

@@ -10,7 +10,7 @@
 //
 // `networkSecret` and the config-server URL (which carries its token) never land
 // in the plain settings JSON and are never echoed into /api/status or logs; they
-// live in a DPAPI-protected sidecar file beside settings.json.
+// live in a sidecar file in the ACL-protected machine settings directory.
 #include "Json.h"
 #include <cstdint>
 #include <optional>
@@ -39,7 +39,7 @@ struct Config {
     std::string configServerUrl;       // full URL, may carry the access token (secret)
     std::vector<std::string> peers;    // normalized endpoints, e.g. "tcp://1.2.3.4:11010"
     std::string networkName;
-    std::string networkSecret;         // DPAPI only
+    std::string networkSecret;         // sidecar only, never settings.json
     std::string subnet = kDefaultSubnet;
     std::string virtualIpv4;           // empty = derive a stable address inside `subnet`
     std::string hostname;              // empty = device name
@@ -93,9 +93,9 @@ LaunchPlan buildLaunchPlan(const Config& cfg, std::string_view machineId,
                            const std::vector<uint32_t>& takenHostOrder);
 
 // --- persistence ---
-// Reads settings.json plus the DPAPI sidecar (secrets merged in).
+// Reads settings.json plus the ACL-protected sidecar (secrets merged in).
 Config load();
-// Writes non-secret fields to settings.json and secrets to the DPAPI sidecar.
+// Writes non-secret fields to settings.json and secrets to the ACL-protected sidecar.
 // A generated `shareToken` is kept when `cfg.shareToken` is empty and `enabled`.
 bool save(const Config& cfg, std::string* err = nullptr);
 

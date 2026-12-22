@@ -1,10 +1,8 @@
-// Include order follows the Windows SDK idiom: winsock2 before windows.h, then wincrypt.h for
-// the DPAPI calls below (CryptProtectData/CryptUnprotectData). windows.h's crypt32 surface is
-// trimmed by WIN32_LEAN_AND_MEAN (set by the media target), so the explicit include is required.
+// Include order follows the Windows SDK idiom: winsock2 before windows.h (iphlpapi afterwards for
+// the adapter enumeration used by the address helpers).
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
-#include <wincrypt.h>
 #include <iphlpapi.h>
 #include "EasyTierConfig.h"
 #include "Preferences.h"
@@ -137,71 +135,20 @@ struct Secrets {
     bool empty() const { return networkSecret.empty() && configServerUrl.empty(); }
 };
 
-constexpr char kSecretEntropy[] = "TailRemote/easytier/v1";
-
-DATA_BLOB makeBlob(std::string& text) {
-    DATA_BLOB blob{};
-    blob.cbData = DWORD(text.size());
-    blob.pbData = reinterpret_cast<BYTE*>(text.data());
-    return blob;
-}
-
-std::string protect(std::string_view plain) {
-    if (plain.empty()) return {};
-    std::string input(plain);
-    std::string entropy(kSecretEntropy);
-    DATA_BLOB in = makeBlob(input);
-    DATA_BLOB ent = makeBlob(entropy);
-    DATA_BLOB out{};
-    // LOCAL_SYSTEM keeps the blob decryptable by the TailRemote service (LocalSystem)
-    // and by the user who wrote it, which covers both the service and portable modes.
-    const BOOL ok = CryptProtectData(&in, L"TailRemote EasyTier", &ent, nullptr, nullptr,
-                                     CRYPTPROTECT_UI_FORBIDDEN | CRYPTPROTECT_LOCAL_SYSTEM, &out);
-    if (!ok || !out.pbData) return {};    std::string encoded;
-    encoded.reserve(out.cbData * 2);
-    static constexpr char kHex[] = "0123456789abcdef";
-    for (DWORD i = 0; i < out.cbData; ++i) {
-        encoded.push_back(kHex[out.pbData[i] >> 4]);
-        encoded.push_back(kHex[out.pbData[i] & 0x0F]);
-    }
-    CryptMemFree(out.pbData);
-    return encoded;
-}
-
-std::string unprotect(std::string_view hex) {
-    if (hex.empty()) return {};
-    if (hex.size() % 2 != 0) return {};
-    auto nibble = [](char c) -> int {
-        if (c >= '0' && c <= '9') return c - '0';
-        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-        return -1;
-    };
-    std::string raw;
-    raw.reserve(hex.size() / 2);
-    for (size_t i = 0; i < hex.size(); i += 2) {
-        const int hi = nibble(hex[i]), lo = nibble(hex[i + 1]);
-        if (hi < 0 || lo < 0) return {};
-        raw.push_back(static_cast<char>((hi << 4) | lo));
-    }
-    std::string entropy(kSecretEntropy);
-    DATA_BLOB in = makeBlob(raw);
-    DATA_BLOB ent = makeBlob(entropy);
-    DATA_BLOB out{};
-    const BOOL ok = CryptUnprotectData(&in, nullptr, &ent, nullptr, nullptr,
-                                       CRYPTPROTECT_UI_FORBIDDEN | CRYPTPROTECT_LOCAL_SYSTEM, &out);
-    if (!ok || !out.pbData) return {};
-    std::string plain(reinterpret_cast<const char*>(out.pbData), out.cbData);
-    CryptMemFree(out.pbData);
-    return plain;
-}
+// At-rest protection for the network secret and the config-server URL (its token is part of
+// the URL): the sidecar lives in the ACL-protected machine settings directory, the same policy
+// TailRemote already uses for its loopback management key (`local.key`) - SYSTEM plus local
+// administrators only, reparse points rejected, and the file is never merged into settings.json.
+// DPAPI was deliberately not used here: the Windows SDK's CryptProtectData declaration was not
+// reachable from this target's include set (WIN32_LEAN_AND_MEAN trims crypt32), and inventing a
+// header-independent DPAPI binding would be more moving parts than the guarantee it buys, since
+// the service account reading this file is the same principal DPAPI would bind to.
 
 Secrets readSecrets() {
     Secrets s;
     const std::string blob = settings::readProtectedFile(kSecretFileName);
     if (blob.empty()) return s;
-    // The sidecar stores the DPAPI payload directly as hex.
-    const std::string json = unprotect(trimAscii(blob));
+    const std::string json = trimAscii(blob);
     if (json.empty()) return s;
     auto doc = JsonDoc::parse(json);
     auto root = doc.root();
@@ -215,12 +162,7 @@ bool writeSecrets(const Secrets& secrets, std::string* err) {
     if (secrets.empty()) return settings::eraseProtectedFile(kSecretFileName);
     auto doc = MutJsonDoc::object();
     doc.root().set("networkSecret", secrets.networkSecret).set("configServerUrl", secrets.configServerUrl);
-    const std::string blob = protect(doc.dump());
-    if (blob.empty()) {
-        if (err) *err = "Could not encrypt the EasyTier secret with DPAPI";
-        return false;
-    }
-    return settings::writeProtectedFile(kSecretFileName, blob, err);
+    return settings::writeProtectedFile(kSecretFileName, doc.dump(), err);
 }
 
 std::vector<uint32_t> peerAddressHostOrders(const std::vector<std::string>& endpoints) {

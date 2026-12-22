@@ -270,6 +270,11 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         stopOverlayServerLocked();
         http::Server* raw = srv.get();
         std::thread nextThread([raw] { raw->listen_after_bind(); });
+        // Park the accept loop in the tracked member (as the Direct listener does): a local
+        // std::thread that goes out of scope joinable calls std::terminate, which killed the
+        // process seconds after the overlay listener started. `stopOverlayServerLocked()` above
+        // already joined the previous one, so this assignment is safe.
+        overlayThread = std::move(nextThread);
         overlayServer = std::move(srv);
         boundOverlayIp = wantIp;
         boundOverlayPort = actualPort;

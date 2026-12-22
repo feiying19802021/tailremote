@@ -6,7 +6,7 @@
 
 # TailRemote
 
-**最快的远程桌面。0.5 MB 原生宿主（macOS · Windows · Omarchy），支持 Tailscale 与局域网直连。**
+**最快的远程桌面。0.5 MB 原生宿主（macOS · Windows · Omarchy），内置 EasyTier 网状网，也支持局域网直连。**
 
 **[iPad、Android 与 Steam 原生客户端 · 报名 TestFlight →](https://tailremote.com/zh/apps)**
 
@@ -54,15 +54,15 @@
 
 | 平台 | 系统要求 | 直接下载 |
 | :--- | :--- | :--- |
-| **macOS** | macOS 13.0+ (Apple Silicon) | [TailRemote-arm64.dmg](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-arm64.dmg) (0.54 MB) · [R2 镜像](https://dl.tailremote.com/releases/latest/TailRemote-arm64.dmg) |
-| **Windows** | Windows 10 / 11 (x64) | [TailRemote-windows-x64-setup.exe](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64-setup.exe) (0.52 MB) · [便携版 .zip](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64.zip) · [R2 镜像](https://dl.tailremote.com/releases/latest/TailRemote-windows-x64-setup.exe) |
+| **macOS** | macOS 13.0+ (Apple Silicon) | [TailRemote-arm64.dmg](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-arm64.dmg) (TailRemote 自身 0.54 MB + 内置 EasyTier) · [R2 镜像](https://dl.tailremote.com/releases/latest/TailRemote-arm64.dmg) |
+| **Windows** | Windows 10 / 11 (x64) | [TailRemote-windows-x64-setup.exe](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64-setup.exe) (TailRemote 自身 0.52 MB + 内置 EasyTier) · [便携版 .zip](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64.zip) · [R2 镜像](https://dl.tailremote.com/releases/latest/TailRemote-windows-x64-setup.exe) |
 | **Omarchy** | Arch Linux · Hyprland (x86_64) | [Arch `.pkg.tar.zst`](https://github.com/LewisOrton/tailremote/releases/latest) (272 KB) · `pacman -U tailremote-*.pkg.tar.zst` |
 
 1. **安装被控端**：macOS 将 **TailRemote.app** 拖入 `/Applications` 并授予**屏幕录制**与**辅助功能**权限；Windows 运行单文件安装程序（详见 [windows/README.md](../../windows/README.md)）；Omarchy（Arch Linux · Hyprland）使用 `sudo pacman -U tailremote-*.pkg.tar.zst` 安装 `.pkg.tar.zst` 包，并运行 `systemctl --user enable --now tailremote-host.service` 启用用户服务。
-2. **开启 HTTPS 证书**：在 [Tailscale 控制台](https://login.tailscale.com/admin/dns) 开启 HTTPS 证书；或切换为**局域网 / VPN** 模式，兼容本地局域网、Headscale、NetBird、ZeroTier 或自建 WireGuard。
-3. **打开即连**：在任意浏览器访问 `https://<你的主机名>.ts.net:7443`，或直接扫描 TailRemote 窗口中的二维码；无需安装 TailRemote 控制端（Tailscale 模式需控制设备已接入 tailnet，局域网 / VPN 模式直接打开）。
+2. **选择组网方式**：TailRemote 在 macOS / Windows 上**自带 EasyTier 节点程序**（版本与 SHA-256 钉在 `shared/easytier/version.json`），你只需选择配置方式：**手动**（网络名 + 网络密钥 + 节点地址）或**配置服务器**（自建 `easytier-web`，由它统一下发全部网络参数）；Omarchy / Arch 宿主目前仍走 Tailscale（需开启 HTTPS 证书）。同一 Wi-Fi 下可直接用**局域网 / Direct** 模式，也兼容 Headscale、NetBird、ZeroTier、自建 WireGuard。
+3. **打开即连**：在浏览器访问 `http://<虚拟IPv4>:7443/t/<令牌>`（EasyTier）或 `https://<主机名>.ts.net:7443`（Omarchy 宿主），或直接扫描 TailRemote 窗口中的二维码；无需安装 TailRemote 控制端，但**控制设备必须已加入同一个 EasyTier 网络**（EasyTier GUI/CLI，或另一台 TailRemote 宿主）；局域网 / VPN 模式直接打开。详见 [docs/EASYTIER.md](../EASYTIER.md)。
 
-> **严格的 Tailscale 权限 / 防火墙：** Web 界面使用 `tcp:7443`，WebRTC 媒体使用临时点对点 UDP（`udp:*`）。请同时放行控制端到被控端的这两个通道，避免 ICE 卡在 `checking`。
+> **防火墙 / EasyTier ACL：** Web 界面使用 `tcp:7443`，WebRTC 媒体使用临时点对点 UDP（`udp:*`）。请同时放行控制端到被控端的这两个通道，避免 ICE 卡在 `checking`。
 
 <br />
 
@@ -71,13 +71,13 @@
 | | **TailRemote** | TeamViewer / AnyDesk | RustDesk | Parsec | Moonlight + Sunshine |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **免装控制端（浏览器远控）** | **支持（任意浏览器）** | 网页端（需账号 / 云端） | 网页端（Pro / 预览） | 不支持 | 不支持 |
-| **被控端安装包体积** | **0.54 MB** macOS / **0.52 MB** Win / **272 KB** Omarchy | ~100-200 MB+ | ~20-40 MB | ~25-70 MB | ~40-100+ MB |
-| **无厂商中转、无付费墙** | **支持**（AGPL-3.0，Tailscale / 局域网） | 不支持（弹窗 / 付费） | 自建或公共中转 | 需账号 / Warp 付费 | **支持**（局域网 / VPN） |
+| **被控端安装包体积** | **0.54 MB** macOS / **0.52 MB** Win / **272 KB** Omarchy（TailRemote 自身；macOS 与 Windows 另含内置 EasyTier） | ~100-200 MB+ | ~20-40 MB | ~25-70 MB | ~40-100+ MB |
+| **无厂商中转、无付费墙** | **支持**（AGPL-3.0，内置 EasyTier 网状网 / 局域网） | 不支持（弹窗 / 付费） | 自建或公共中转 | 需账号 / Warp 付费 | **支持**（局域网 / VPN） |
 | **最高 120fps 硬件 HEVC** | **支持** | 不支持（仅办公级帧率） | 部分支持 | **支持** | **支持** |
 | **虚拟显示器 + 匹配分辨率** | **支持**（原生 / 一键虚拟屏驱动） | 受限 / 付费 | 需手动配置 | 付费（Warp） | 需手动配置 |
 | **远程解锁（锁屏 / UAC）** | **支持**（原生守护服务） | **支持** | **支持** | 受限 | **支持** |
 | **Agent 友好 CLI + `SKILL.md`** | **支持** | 不支持 | 不支持 | 不支持 | 不支持 |
-| **零门槛远程协助普通用户** | 不支持（需 Tailscale 或局域网/VPN） | **支持** | **支持** | 需账号 | 不支持（局域网 / VPN） |
+| **零门槛远程协助普通用户** | 不支持（需加入网状网或局域网/VPN） | **支持** | **支持** | 需账号 | 不支持（局域网 / VPN） |
 | **Linux 被控端** | **支持**（Omarchy · Arch / Hyprland） | **支持** | **支持** | 仅客户端 | **支持** |
 | **HDR / 4:4:4 / 手柄串流** | 不支持（专注 4:2:0 SDR 桌面） | 不支持 | 不支持 | **支持**（4:4:4 付费） | **支持** |
 
@@ -89,7 +89,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/arch-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="../assets/arch-light.svg" />
-  <img src="../assets/arch-dark.svg" width="900" alt="TailRemote 零中转 P2P 架构：任意浏览器通过 Tailscale WireGuard 或局域网以 WebRTC DTLS/SRTP 直连 macOS、Windows 或 Omarchy 被控端，无需云端中转服务器" />
+  <img src="../assets/arch-dark.svg" width="900" alt="TailRemote 零中转 P2P 架构：任意浏览器通过内置 EasyTier 网状网或局域网以 WebRTC DTLS/SRTP 直连 macOS、Windows 或 Omarchy 被控端，无需云端中转服务器" />
 </picture>
 <br /><br />
 <picture>
@@ -115,7 +115,7 @@ macOS、Windows 和 Omarchy 均内置纯文本输出的 `tailremote` CLI，方�
 ```sh
 tailremote start                                           # 静默启动被控端并输出访问链接 (Omarchy: tailremote up)
 tailremote status                                          # 查询链接、显示器、权限、会话与在线节点
-tailremote wake <peer|mac>                                 # 通过局域网或 Tailnet 中继唤醒休眠节点 (macOS / Windows)
+tailremote wake <peer|mac>                                 # 在同一局域网内唤醒休眠节点 (macOS / Windows)
 tailremote display add --width 1920 --height 1080 --hidpi  # 创建 2x HiDPI 虚拟显示器 (macOS)
 tailremote stop                                            # 停止被控端 (Omarchy: systemctl --user stop tailremote-host.service)
 ```

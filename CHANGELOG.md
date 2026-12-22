@@ -3,6 +3,16 @@
 All notable changes to TailRemote are documented in this file.
 Each release section is the single source of truth for GitHub Release notes (extracted via `python3 scripts/extract-changelog.py <version>`).
 
+## Unreleased
+
+### Changes
+- **Bundled EasyTier replaces Tailscale on macOS and Windows**: The host now ships the pinned EasyTier node binaries (`easytier-core` / `easytier-cli`, plus the Windows TUN drivers) inside its own package - downloaded from the pinned release, SHA-256 verified (`shared/easytier/version.json`), re-signed, and re-verified at runtime before the privileged service will execute them. The mesh is started and supervised by TailRemote's existing root channel (macOS `SMAppService` LaunchDaemon, Windows `TailRemote` service), so it is up before sign-in with no third-party VPN to install.
+- **Two configuration modes**: **Manual** (EasyTier node addresses + network name + network secret, with a stably auto-assigned virtual IPv4 so the QR code/link never drifts) or **Config server** (point TailRemote at your own `easytier-web` and it pushes network name/secret, peers, address, MTU and ACLs centrally).
+- **Overlay sharing over plain HTTP + passcode**: EasyTier issues no certificates, so the overlay listener binds to the virtual address on `7443` and serves `http://<virtual-ipv4>:7443/t/<token>`; a request is accepted only from an address that is a current EasyTier peer of this host, with an exact `Host` match, the share passcode, and `Origin` checks on mutating calls. The Tailscale Serve / `X-Forwarded-For` / signed-proxy-peer chain and its certificates were removed, and the browser now labels the overlay page "Not secure" (the tunnel itself stays encrypted). See `docs/EASYTIER.md`.
+- **Transport allowlist instead of hard-coded ranges**: TailRTC now enforces a caller-supplied CIDR allowlist (`tailrtc_set_overlay_cidrs`) for ICE candidates and inbound UDP rather than Tailscale's `100.64.0.0/10` / `fd7a:115c:a1e0::/48`.
+- **Deferred in this step**: cross-peer Wake-on-LAN relay is refused with `wake-relay-unavailable` (same-LAN wake unchanged), and the Omarchy / Arch Linux host still uses the Tailscale path.
+- **Installer sizes**: TailRemote's own payload stays under its 500 KB guideline; the bundled EasyTier mesh adds roughly 30 MB per platform, now reported as its own line in the release size ledgers.
+
 ## v2.3.2 (2026-12-19)
 
 > Windows hotfix release (macOS remains on v2.3.1, Linux remains on v2.3.0). Native apps for iOS, Android & Steam: [tailremote.com/apps](https://tailremote.com/apps/).

@@ -2,11 +2,33 @@
 
 TailRemote is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** (see [LICENSE](LICENSE)).
 
-TailRemote links against the following third-party open-source library:
+TailRemote links against, and on macOS and Windows **ships**, the following third-party open-source components:
 
 | Component | Platform | License | Source |
 |---|---|---|---|
 | **Mbed TLS** | macOS, Windows | Apache-2.0 OR GPL-2.0-or-later | https://github.com/Mbed-TLS/mbedtls |
+| **EasyTier** (`easytier-core`, `easytier-cli`) | macOS, Windows (bundled binaries) | LGPL-3.0 | https://github.com/EasyTier/EasyTier |
+| **wintun** (`wintun.dll`) | Windows (bundled, used by EasyTier for its TUN adapter) | GPLv2 | https://git.zx2c4.com/wintun |
+| **Packet.dll / WinDivert64.sys** | Windows (bundled with EasyTier for subnet-proxy / packet capture features) | see notices below | https://github.com/itm7/npcap · https://www.reqrypt.org/windivert.html |
+
+### EasyTier / LGPL-3.0 Bundled-Binaries Notice
+
+TailRemote ships the **unmodified** EasyTier binaries published by the upstream project for the
+version pinned in [`shared/easytier/version.json`](shared/easytier/version.json); they are downloaded,
+SHA-256 verified against that pin, and re-signed (never rebuilt or patched) during our release build.
+`easytier-core` runs as a separate program that TailRemote starts over an OS process boundary and
+queries through `easytier-cli`, so it is a distinguishable "work that uses the library" rather than a
+combined work; the corresponding LGPL-3.0 source for every shipped version is the pinned upstream
+tag, and its build recipe lives in this repository's CI. Under LGPL-3.0 §6 users keep the right to
+modify or swap those binaries: replacing the files at their install paths (with a locally trusted
+signature) is supported by design, and the upstream source is provided at the pinned tag. The full
+license text is published at https://www.gnu.org/licenses/lgpl-3.0.txt and in the upstream repository.
+
+> Note for release engineering: `WinDivert` (LGPL-3.0 user-mode library plus a separately licensed
+> kernel driver with a non-commercial clause) and `Packet.dll` (Npcap-derived) are pulled in by the
+> EasyTier Windows package for features TailRemote does not use. Confirm redistribution terms before
+> shipping them, and drop them from the pin if they are not required - see
+> `.thinkrail/context/TASK-easytier-transport.md`.
 
 ### Optional Runtime Downloads (Not Bundled)
 

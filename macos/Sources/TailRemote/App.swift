@@ -381,7 +381,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Asks the root daemon to (re)start or stop the supervised node, then rebinds the listener.
     @discardableResult
     private func applyEasyTierConfig(_ config: EasyTierConfig) async -> String? {
+        #if !TAILREMOTE_RELEASE_APP || TAILREMOTE_UI_TEST
         guard !UITestHarness.isEnabled(CommandLine.arguments) else { return nil }
+        #endif
         guard config.enabled else {
             let status = EasyTierDaemonClient.shared.stop()
             host.easyTierDaemonRunning = status?.running == true

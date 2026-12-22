@@ -91,7 +91,9 @@ final class WakeOnLANTests: XCTestCase {
         XCTAssertEqual(loaded["node-studio"]?.subnet, "192.168.50.0/24")
 
         XCTAssertEqual(WakeOnLAN.findCachedPeer(matching: "Mac Studio", from: url)?.id, "node-studio")
-        XCTAssertEqual(WakeOnLAN.findCachedPeer(matching: "mac-studio", from: url)?.id, "node-studio")
+        // EasyTier has no MagicDNS names (that is a deferral), so a peer is found by the name the
+        // host reports or by its overlay address - not by a `mac-studio.<tailnet>` short label.
+        XCTAssertEqual(WakeOnLAN.findCachedPeer(matching: "10.126.126.30", from: url)?.id, "node-studio")
         XCTAssertEqual(WakeOnLAN.findCachedPeer(matching: "10:20:30:40:50:60", from: url)?.id, "node-studio")
         XCTAssertNil(WakeOnLAN.findCachedPeer(matching: "nonexistent", from: url))
     }
@@ -219,7 +221,13 @@ final class WakeOnLANTests: XCTestCase {
             hostHeader: "10.126.126.21:7443"
         )
         let publicIPResp = await host.handle(publicIPReq)
-        XCTAssertEqual(publicIPResp.status, 400)
+        // `/api/wake` is answered on the loopback management listener only: a request from any
+        // network listener (LAN Direct or the mesh) is refused before the body is parsed, because
+        // the cross-host relay it used to feed is gone with the EasyTier transport.
+        XCTAssertEqual(publicIPResp.status, 403)
+        let publicIPFields = try? JSONSerialization.jsonObject(with: publicIPResp.body) as? [String: Any]
+        XCTAssertEqual(publicIPFields?["code"] as? String, "wake-relay-unavailable",
+                       String(data: publicIPResp.body, encoding: .utf8) ?? "<non-utf8 body>")
 
         /*
          * EasyTier transport parity with the Windows host: an authenticated overlay viewer never

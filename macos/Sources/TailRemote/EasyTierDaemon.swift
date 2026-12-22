@@ -285,7 +285,20 @@ enum EasyTierSupervisor {
         else {
             return nil
         }
-        return (dict[kSecCodeInfoTeamIdentifier as String] as? String) ?? ""
+        // Unsigned and ad-hoc builds carry no team identifier: report "no signing information"
+        // rather than an empty team, so callers cannot mistake "no team" for "trusted".
+        guard let team = dict[kSecCodeInfoTeamIdentifier as String] as? String, !team.isEmpty else { return nil }
+        return team
+    }
+
+    /// Development escape hatch, owned by the machine's administrator and never by the app: when
+    /// `/etc/tailremote/allow-unsigned-easytier` exists (only root can create it), the daemon trusts
+    /// any *signed* bundled tool instead of matching our Developer ID team. Ad-hoc/unsigned local
+    /// builds need it to exercise the overlay; release builds never do, and the daemon logs the
+    /// downgrade every time it is used.
+    static let developerTrustMarker = "/etc/tailremote/allow-unsigned-easytier"
+    static var developerTrustAllowed: Bool {
+        FileManager.default.fileExists(atPath: developerTrustMarker)
     }
 
     static func ourTeamIdentifier() -> String {
@@ -300,7 +313,11 @@ enum EasyTierSupervisor {
     /// signed ad-hoc has no team to compare against, so the gate degrades to "carries code
     /// information" there rather than rejecting our own staged binaries.
     static func isTrustedEasyTierBinary(_ url: URL, ourTeam: String) -> Bool {
-        if ourTeam.isEmpty { return signingTeam(of: url) != nil }
+        if ourTeam.isEmpty {
+            // Our own binary is unsigned/ad-hoc (a local build): nothing identifies the bundled tools
+            // as ours, so the default is refusal. An administrator can opt into "any signed tool".
+            return developerTrustAllowed && signingTeam(of: url) != nil
+        }
         return signingTeam(of: url) == ourTeam
     }
 

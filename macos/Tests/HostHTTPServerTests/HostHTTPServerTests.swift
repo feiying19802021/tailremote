@@ -365,7 +365,9 @@ final class HostHTTPServerTests: XCTestCase {
             "Host": "127.0.0.1:\(port)", "X-Forwarded-For": "10.126.126.9", LocalKeyStore.headerName: server.localKey
         ])
         XCTAssertEqual(forwarded.status, 403)
-        let unkeyed = try request(headers: ["Host": "127.0.0.1:\(port)"])
+        // The wire helper adds our local key whenever the Host is local and no forwarding header is
+        // present, so an "unkeyed" caller is expressed as a caller holding the wrong key.
+        let unkeyed = try request(headers: ["Host": "127.0.0.1:\(port)", LocalKeyStore.headerName: "not-the-key"])
         XCTAssertEqual(unkeyed.status, 403)
 
         let accepted = try request("/api/state")
@@ -395,7 +397,8 @@ final class HostHTTPServerTests: XCTestCase {
         let strictTask = Task { try await strictServer.run() }
         defer { strictTask.cancel() }
         try await strictServer.waitUntilListening()
-        let strictPort = try XCTUnwrap(await strictServer.listeningPort)
+        let strictBound = await strictServer.listeningPort
+        let strictPort = try XCTUnwrap(strictBound)
 
         // Nothing that looks like a forwarded overlay request is accepted on the local listener.
         let forgedGet = try request("/api/state", headers: [

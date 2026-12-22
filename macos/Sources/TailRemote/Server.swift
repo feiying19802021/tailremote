@@ -450,8 +450,12 @@ actor HostHTTPServer {
               headers["x-forwarded-for"] == nil, headers["x-forwarded-proto"] == nil else {
             return .error("Direct connection required.", status: 403)
         }
-        // Host must be exactly this node's overlay authority.
-        guard host == config.authority else {
+        // Host must be exactly this node's overlay authority. When the config asked for port 0 the
+        // operating system picked the port (that is how the tests get an overlay listener that does
+        // not collide with a second listener on :7443), so the authority follows the bound socket.
+        let boundOverlayPort = await overlayListener?.listeningPort
+        let authority = boundOverlayPort.map { "\(config.bindIPv4):\($0)" } ?? config.authority
+        guard host == authority else {
             return .error("Unknown host.", status: 403)
         }
         let peerIP = DirectNetwork.normalizeMappedIPv4(request.clientIP)

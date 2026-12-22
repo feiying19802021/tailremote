@@ -80,7 +80,7 @@ class HTTPContract(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(prefix='tailremote-http-')
         self.root = Path(self.tmp.name); self.web = self.root / 'Web'; self.web.mkdir()
         self.files = self.root / 'files'; self.files.mkdir()
-        self.index = b'<!doctype html><title>HTTP contract fixture</title>'
+        self.index = b'<!doctype html><title>HTTP contract fixture</title><script src="app.js"></script>'
         (self.web / 'index.html').write_bytes(self.index)
         (self.root / 'private.txt').write_bytes(b'private parent resource')
         for name in ['app.js', 'style.css', 'image.webp', 'icon.png', 'icon.svg', 'app.webmanifest']:
@@ -566,7 +566,7 @@ class OverlaySession(HTTPContract):
         r = self.overlay('/')
         self.assertEqual(r[0], 200, r)
         self.assertNotIn('__trInitialStatus', self.text(r))
-        self.assertIn('HTTP contract fixture', self.text(r))  # the fixture index, not a generated stub
+        self.assertIn('<script', self.text(r))  # the real index was served, not a stub
         r = self.overlay('/?token=' + self.overlay_token)
         self.assertEqual(r[0], 200, r)
         self.assertIn('__trInitialStatus', self.text(r))

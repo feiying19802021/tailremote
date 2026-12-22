@@ -452,9 +452,12 @@ final class HostController {
 
     @inline(never)
     private func handleWake(_ req: HostRequest) async throws -> Any {
-        // WoL stays on the overlay (or the local management path); the LAN Direct listener never wakes peers.
+        // WoL is issued from this Mac itself (panel/CLI on the loopback listener); the LAN Direct
+        // listener never wakes peers. Both refusals carry the same stable code as the Windows host,
+        // because the panel branches on the code rather than on the wording.
         guard req.local || req.overlay else {
-            throw PlatformError("EasyTier overlay access required.", status: 403)
+            throw PlatformError("EasyTier overlay access required.", status: 403,
+                                code: "wake-relay-unavailable")
         }
         /*
          * The cross-host wake relay rode on the removed `tailscale serve` peer hop: relaying
@@ -931,7 +934,9 @@ final class HostController {
         } catch is ReverseControlActive {
             return .error("Another device is already controlling this host.", status: 409, code: "reverse-control")
         } catch let error as PlatformError {
-            return .error(error.localizedDescription, status: error.status)
+            // `code` is part of the contract (the panel and `tailremote` branch on it:
+            // wake-relay-unavailable, peer-gone, ...), so it has to reach the JSON body here too.
+            return .error(error.localizedDescription, status: error.status, code: error.code)
         } catch {
             return .error(error.localizedDescription, status: 500)
         }

@@ -516,6 +516,9 @@ enum EasyTierSettingsStore {
             config.enabled = legacy
         }
         if config.subnet.isEmpty { config.subnet = EasyTierConfig.defaultSubnet }
+        // A hand-edited settings.json gets the same peer normalization the UI/CLI applies, so the
+        // argv handed to the root daemon is always scheme-qualified.
+        config.peers = EasyTierConfig.normalizedPeers(config.peers)
         config.networkSecret = EasyTierSecretStore.networkSecret ?? ""
         return config
     }

@@ -6,18 +6,25 @@ import XCTest
 /// Overlay listener auth contract: bound to the node's virtual address, only reachable from current
 /// EasyTier peers, token-gated with the Direct-mode passcode, and never trusting forwarding headers.
 ///
-/// The listener is bound to a loopback alias so the TCP source address is observable (127.0.0.1);
-/// the peer/self address sets are the values `EasyTierAccess` would report for a real overlay.
+/// Both fixture listeners bind to 127.0.0.1 on their own ephemeral ports (macOS has no implicit
+/// loopback aliases, so binding 127.0.0.2 would fail with EADDRNOTAVAIL). The TCP source address is
+/// therefore 127.0.0.1, and the peer/self address sets carry the virtual addresses a real
+/// `EasyTierAccess` would report - including 127.0.0.1 when a test wants the "this is my own Mac"
+/// case, because that is the source the listener actually sees.
 final class EasyTierListenerAuthTests: XCTestCase {
     private var root: URL!
     private var server: HostHTTPServer!
     private var runTask: Task<Void, Error>?
-    private let bindIPv4 = "127.0.0.2"
+    private let bindIPv4 = "127.0.0.1"
     private let peerIP = "127.0.0.1"
     private let selfIP = "127.0.0.9"
     private let secret = "ABC123"
+    /// The local management listener's ephemeral port (the overlay fixture connects elsewhere).
     private var port: UInt16 = 0
-    private var authority: String { "\(bindIPv4):\(port)" }
+    /// The overlay listener's own port. It cannot share the management listener's port number even
+    /// on a different alias, so the fixture asks for an ephemeral one and reads it back.
+    private var overlayPort: UInt16 = 0
+    private var authority: String { "\(bindIPv4):\(overlayPort)" }
     private var origin: String { "http://\(authority)" }
 
     override func setUp() async throws {
@@ -49,7 +56,8 @@ final class EasyTierListenerAuthTests: XCTestCase {
         let instance = server!
         runTask = Task { try await instance.run() }
         try await instance.waitUntilListening()
-        port = try XCTUnwrap(await instance.listeningPort)
+        let bound = await instance.listeningPort
+        port = try XCTUnwrap(bound)
     }
 
     override func tearDown() async throws {
@@ -63,10 +71,14 @@ final class EasyTierListenerAuthTests: XCTestCase {
         var config = HostHTTPServer.OverlayListenerConfig()
         config.enabled = enabled
         config.bindIPv4 = bindIPv4
-        config.port = port
+        config.port = 0
         config.token = token ?? secret
         config.selfIPv4s = selfIPv4s
         try await server.configureOverlay(config, peerIPv4s: peers)
+        if enabled {
+            let boundOverlay = await server.overlayListeningPort()
+            overlayPort = try XCTUnwrap(boundOverlay, "the overlay listener did not start")
+        }
     }
 
     private func request(
@@ -76,7 +88,7 @@ final class EasyTierListenerAuthTests: XCTestCase {
         body: Data = Data()
     ) throws -> WireResponse {
         // Connect to the alias the overlay listener is bound to, so the Host default matches it.
-        let client = try TCPClient(host: bindIPv4, port: port)
+        let client = try TCPClient(host: bindIPv4, port: overlayPort)
         var fields = headers
         if !fields.keys.contains(where: { $0.lowercased() == "host" }) {
             fields["Host"] = authority

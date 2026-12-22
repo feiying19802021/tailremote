@@ -472,6 +472,11 @@ final class TailRTCSession {
         // Order matters when the peer set is large: the subnet, then the address of the viewer that
         // is actually connecting, then the remaining peers - otherwise a >64-peer list could drop
         // the one host route this session needs.
+        // Fail closed on an empty overlay picture: a viewer address alone is not an overlay, and
+        // serving an offer with only its /32 would leave the session with no mesh constraint at all.
+        guard !overlayCIDRs.filter({ !$0.isEmpty }).isEmpty else {
+            throw MediaError("No EasyTier overlay addresses are available for this session.")
+        }
         var ordered = overlayCIDRs
         if let viewerIPv4, !viewerIPv4.isEmpty {
             let route = "\(viewerIPv4)/32"

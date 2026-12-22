@@ -198,7 +198,15 @@ final class EasyTierDaemonProtocolTests: XCTestCase {
         let own = URL(fileURLWithPath: CommandLine.arguments[0])
         XCTAssertFalse(EasyTierSupervisor.isTrustedEasyTierBinary(own, ourTeam: "FOREIGNTEAM"))
 
-        // This process's own executable always satisfies its own build's policy.
-        XCTAssertTrue(EasyTierSupervisor.isTrustedEasyTierBinary(own, ourTeam: EasyTierSupervisor.ourTeamIdentifier()))
+        // A Developer-ID build trusts its own team; an ad-hoc/unsigned local build has no team to
+        // match, and then the policy is refusal (an administrator can opt into "any signed tool"
+        // through /etc/tailremote/allow-unsigned-easytier, which the tests do not create).
+        let ourTeam = EasyTierSupervisor.ourTeamIdentifier()
+        if ourTeam.isEmpty {
+            XCTAssertFalse(EasyTierSupervisor.isTrustedEasyTierBinary(own, ourTeam: ourTeam),
+                           "an unsigned build must not hand root an unverifiable tool")
+        } else {
+            XCTAssertTrue(EasyTierSupervisor.isTrustedEasyTierBinary(own, ourTeam: ourTeam))
+        }
     }
 }

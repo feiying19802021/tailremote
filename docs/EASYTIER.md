@@ -98,6 +98,15 @@ easytier-cli stats           # throughput/latency counters
   able to reach at least one peer.
 - **Listener port busy:** a second `easytier-core` on the same machine exits when `11010` is taken;
   TailRemote reports it as a configuration error instead of retrying forever.
+- **"EasyTier binary is missing or not trusted":** the host only runs bundled tools whose code
+  signature matches its own Developer ID team, so an ad-hoc/unsigned local build refuses to start the
+  overlay. That is deliberate - the tools are execed by a root service. To exercise the overlay in a
+  local build, the machine's administrator can opt into "any signed tool" with
+  `sudo mkdir -p /etc/tailremote && sudo touch /etc/tailremote/allow-unsigned-easytier`; release
+  builds never need it, and the file is only honoured when it exists on the machine (never from the app).
+- **Wake-on-LAN button does nothing for a remote viewer:** wake is issued by the controlled machine
+  itself (its own panel or `tailremote wake`), never by a browser on the mesh or on the LAN; a remote
+  request gets `wake-relay-unavailable`. Cross-host wake stays a deferral - see the roadmap note above.
 - **Sleep/wake:** TailRemote restarts the node after wake, because a resumed TUN interface can stay
   half-configured.
 

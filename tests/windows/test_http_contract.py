@@ -111,6 +111,13 @@ class HTTPContract(unittest.TestCase):
         status = json.loads(self.request('/api/status')[2])
         self.overlay_token = status['easytier']['shareToken']
         self.assertTrue(self.overlay_token)
+    @staticmethod
+    def text(r):
+        """Response body as str: the Wire client hands back bytes, and the substring checks below
+        read the HTML/JSON as text."""
+        body = r[2]
+        return body.decode('utf-8', 'replace') if isinstance(body, bytes) else body
+
     def read_line(self, ready, what):
         """One stdout line from the host, or a failure that says which line was missing."""
         import queue
@@ -558,12 +565,12 @@ class OverlaySession(HTTPContract):
         # alone must not be enough: no passcode -> plain index.html, no __trInitialStatus.
         r = self.overlay('/')
         self.assertEqual(r[0], 200, r)
-        self.assertNotIn('__trInitialStatus', r[2])
-        self.assertIn('<script', r[2])  # the real index was served, not a stub
+        self.assertNotIn('__trInitialStatus', self.text(r))
+        self.assertIn('<script', self.text(r))  # the real index was served, not a stub
         r = self.overlay('/?token=' + self.overlay_token)
         self.assertEqual(r[0], 200, r)
-        self.assertIn('__trInitialStatus', r[2])
-        self.assertIn('"lan"', r[2])
+        self.assertIn('__trInitialStatus', self.text(r))
+        self.assertIn('"lan"', self.text(r))
 
     def test_easytier_overlay_lan_payload_is_pairing_only(self):
         # Identity discovery is open to every current peer; the LAN/MAC list behind /api/device
@@ -572,13 +579,13 @@ class OverlaySession(HTTPContract):
         # remember how to wake a machine it has already controlled.
         r = self.overlay('/api/device')
         self.assertEqual(r[0], 200, r)
-        self.assertNotIn('"lan"', r[2], r[2])
+        self.assertNotIn('"lan"', self.text(r), self.text(r))
         r = self.overlay('/api/auth', 'POST', {'Origin': self.overlay_origin},
                          ('{"token":"%s"}' % self.overlay_token).encode())
         self.assertEqual(r[0], 200, r)
         r = self.overlay('/api/device')
         self.assertEqual(r[0], 200, r)
-        self.assertIn('"lan"', r[2], r[2])
+        self.assertIn('"lan"', self.text(r), self.text(r))
 
     def test_easytier_overlay_wake_is_not_relayed(self):
         # Cross-host Wake-on-LAN relay is retired with the EasyTier transport: an

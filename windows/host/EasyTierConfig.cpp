@@ -144,6 +144,8 @@ struct Secrets {
 // header-independent DPAPI binding would be more moving parts than the guarantee it buys, since
 // the service account reading this file is the same principal DPAPI would bind to.
 
+} // namespace
+
 Secrets readSecrets() {
     Secrets s;
     const std::string blob = settings::readProtectedFile(kSecretFileName);
@@ -180,8 +182,6 @@ std::vector<uint32_t> peerAddressHostOrders(const std::vector<std::string>& endp
     }
     return out;
 }
-
-} // namespace
 
 const char* modeName(ConfigMode mode) {
     return mode == ConfigMode::ConfigServer ? "configServer" : "manual";

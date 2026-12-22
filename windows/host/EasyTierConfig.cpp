@@ -7,7 +7,7 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <iphlpapi.h>
-#include <crypt32.h>
+#include <wincrypt.h>
 #include "WinFs.h"
 #include <algorithm>
 #include <cctype>

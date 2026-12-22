@@ -1,5 +1,6 @@
 #include "EasyTier.h"
 #include "HttpClient.h"
+#include "I18n.h"
 #include "SmallContainers.h"
 #include "WakeOnLAN.h"
 #include <windows.h>
@@ -28,7 +29,8 @@ std::string peerAuthority(const std::string& ipv4) {
 }
 JsonDoc requestOnConnection(const tv::http::Connection& connect, const std::string& ipv4,
                             const wchar_t* path, bool post) {
-    const std::string origin = "Origin: http://" + peerAuthority(ipv4) + "\r\n";
+    // RequestOptions carries wide header text (WinHTTP style), so build the Origin header as UTF-16.
+    const std::wstring origin = L"Origin: http://" + tv::i18n::toWide(peerAuthority(ipv4)) + L"\r\n";
     tv::http::RequestOptions opts;
     opts.method = post ? L"POST" : L"GET";
     opts.path = path;

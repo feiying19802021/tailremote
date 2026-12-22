@@ -63,6 +63,12 @@ struct Handle {
         if (h && h != INVALID_HANDLE_VALUE) CloseHandle(h);
         h = nullptr;
     }
+    /// Replaces the owned handle, closing the previous one (used when a freshly spawned
+    /// process/thread handle is adopted).
+    void reset(HANDLE handle) {
+        if (h && h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        h = handle;
+    }
     explicit operator bool() const { return h && h != INVALID_HANDLE_VALUE; }
 };
 

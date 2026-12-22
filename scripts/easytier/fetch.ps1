@@ -11,7 +11,9 @@ $ErrorActionPreference = 'Stop'
 # archive members ship). A cached asset whose hash no longer matches is re-downloaded,
 # and the pin is copied next to the staged files so the runtime can re-verify them.
 
-$root = Split-Path $PSScriptRoot -Parent
+# This script lives in scripts/easytier/, so the repo root is two levels up (unlike
+# windows/build.ps1, which sits one level down from it).
+$root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $pinPath = Join-Path $root 'shared\easytier\version.json'
 if (!(Test-Path -LiteralPath $pinPath)) { throw "Missing EasyTier pin: $pinPath" }
 

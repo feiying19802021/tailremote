@@ -623,7 +623,7 @@ void startUpdateInstall() {
 //
 // Two modes (see EasyTierConfig.h): a config-server URL, or a manual network with
 // node endpoints, name and secret. The secret is write-only here: an empty field keeps
-// whatever the host already stored (DPAPI), and it is never read back from /api/status.
+// whatever the host already stored in the ACL sidecar, and it is never read back from /api/status.
 
 namespace {
 HBRUSH etColorBrush(COLORREF c) {
@@ -820,7 +820,7 @@ void applyEasyTierFromDialog() {
     root.set("networkName", utf8(getText(dialogs.etNameEdit)));
     const std::wstring secret = getText(dialogs.etSecretEdit);
     if (!secret.empty())
-        root.set("networkSecret", utf8(secret));  // empty keeps the stored DPAPI secret
+        root.set("networkSecret", utf8(secret));  // empty keeps the stored sidecar secret
     root.set("virtualIpv4", utf8(getText(dialogs.etIpv4Edit)));
     root.set("subnet", utf8(getText(dialogs.etSubnetEdit)));
     root.set("hostname", utf8(getText(dialogs.etHostnameEdit)));

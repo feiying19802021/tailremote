@@ -8,6 +8,34 @@
 namespace tv::host_detail {
 using Clock = std::chrono::steady_clock;
 
+// Pairing bookkeeping for the overlay listener (see HostState::overlayPaired). Callers hold
+// state.mutex.
+constexpr auto kOverlayPairingLifetime = std::chrono::hours(24 * 30);
+constexpr size_t kOverlayPairingLimit = 64;
+
+void pairOverlayLocked(HostState& state, const std::string& peer) {
+    if (peer.empty()) return;
+    state.overlayPaired[peer] = Clock::now();
+    if (state.overlayPaired.size() > kOverlayPairingLimit) {
+        // Evict the oldest entry instead of letting the table grow with every mesh address.
+        auto oldest = state.overlayPaired.begin();
+        for (auto it = state.overlayPaired.begin(); it != state.overlayPaired.end(); ++it) {
+            if (it->second < oldest->second) oldest = it;
+        }
+        state.overlayPaired.erase(oldest);
+    }
+}
+
+bool overlayPairedLocked(HostState& state, const std::string& peer) {
+    auto it = state.overlayPaired.find(peer);
+    if (it == state.overlayPaired.end()) return false;
+    if (Clock::now() - it->second > kOverlayPairingLifetime) {
+        state.overlayPaired.erase(it);
+        return false;
+    }
+    return true;
+}
+
 static std::string trim(std::string s) {
     auto start = s.find_first_not_of(" \t\r\n");
     if (start == std::string::npos) return {};
@@ -183,6 +211,7 @@ http::Server::HandlerResponse tokenGate(HostState& state, bool overlayListener, 
             if (outcome == DirectAuthResult::Ok) {
                 res.set_header("Referrer-Policy", "no-referrer");
                 res.set_header("Set-Cookie", makeDirectCookie(matchedToken, isHTTPS));
+                if (overlayListener) { std::lock_guard lock(mutex); pairOverlayLocked(state, peer); }
             }
             res.set_content("", "text/plain");
             return HR::Handled;
@@ -203,6 +232,7 @@ http::Server::HandlerResponse tokenGate(HostState& state, bool overlayListener, 
                 res.set_header("Cache-Control", "no-store");
                 res.set_header("Set-Cookie", makeDirectCookie(matchedToken, isHTTPS));
                 res.set_header("Referrer-Policy", "no-referrer");
+                if (overlayListener) { std::lock_guard lock(mutex); pairOverlayLocked(state, peer); }
                 return HR::Unhandled;
             }
             std::string safeLoc = "/";
@@ -215,6 +245,7 @@ http::Server::HandlerResponse tokenGate(HostState& state, bool overlayListener, 
             res.set_header("Cache-Control", "no-store");
             res.set_header("Set-Cookie", makeDirectCookie(matchedToken, isHTTPS));
             res.set_header("X-Frame-Options", "DENY");
+            if (overlayListener) { std::lock_guard lock(mutex); pairOverlayLocked(state, peer); }
             res.set_content("", "text/plain");
             return HR::Handled;
         }
@@ -250,6 +281,7 @@ http::Server::HandlerResponse tokenGate(HostState& state, bool overlayListener, 
             if (retryAfter == 0) {
                 if (!token.empty() && constantTimeEqual(cookieVal, token)) {
                     cookieAuth = true;
+                    if (overlayListener) pairOverlayLocked(state, peer);
                 } else {
                     invalidCookie = true;
                     recordAuthFailureLocked(authFailures, peer, now);
@@ -328,6 +360,10 @@ void registerAuthRoute(http::Server& srv, HostState& state, bool overlayListener
             return;
         }
         res.set_header("Set-Cookie", makeDirectCookie(matchedToken, false));
+        if (overlayListener) {
+            std::lock_guard lock(state.mutex);
+            pairOverlayLocked(state, peer);
+        }
         auto okDoc = MutJsonDoc::object();
         okDoc.root().set("ok", true);
         reply(res, okDoc, 200);

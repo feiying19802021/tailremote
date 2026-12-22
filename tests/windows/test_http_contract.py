@@ -525,6 +525,21 @@ class HTTPContract(unittest.TestCase):
         self.assertIn('__trInitialStatus', r[2])
         self.assertIn('"lan"', r[2])
 
+    def test_easytier_overlay_lan_payload_is_pairing_only(self):
+        # Identity discovery is open to every current peer; the LAN/MAC list behind /api/device
+        # (the Wake-on-LAN seed) is not. It appears only once this mesh address has proven the
+        # passcode, and keeps appearing afterwards without a cookie - which is what lets a host
+        # remember how to wake a machine it has already controlled.
+        r = self.overlay('/api/device')
+        self.assertEqual(r[0], 200, r)
+        self.assertNotIn('"lan"', r[2], r[2])
+        r = self.overlay('/api/auth', 'POST', {'Origin': self.overlay_origin},
+                         ('{"token":"%s"}' % self.overlay_token).encode())
+        self.assertEqual(r[0], 200, r)
+        r = self.overlay('/api/device')
+        self.assertEqual(r[0], 200, r)
+        self.assertIn('"lan"', r[2], r[2])
+
     def test_easytier_overlay_wake_is_not_relayed(self):
         # Cross-host Wake-on-LAN relay is retired with the EasyTier transport: an
         # overlay session gets an explicit refusal instead of a silent no-op.

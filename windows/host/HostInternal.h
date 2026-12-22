@@ -48,6 +48,12 @@ struct HostState {
     uint64_t lastSessionErrorAtMs = 0;
     std::string lastVddInstallError;
     AuthFailures authFailures;
+    // Mesh addresses that have proven the share passcode, with the time they did. `GET /` and
+    // `GET /api/control-state` answer on the EasyTier listener without a passcode so TailRemote hosts
+    // can find each other, but the LAN/MAC list behind `/api/device` (it seeds Wake-on-LAN) is
+    // pairing-only: any peer that guesses the virtual IP must not map this machine's LAN. Guarded by
+    // `mutex`; an address stays paired for 30 days, and the table is capped.
+    tv::FlatMap<std::string, std::chrono::steady_clock::time_point> overlayPaired;
     Rtc rtc;
     Transfer transfer;
     updater::RemoteManager updaterMgr;
@@ -82,6 +88,10 @@ void registerLocalAuth(http::Server& server, HostState& state);
 void registerOverlayAuth(http::Server& srv, HostState& state);
 void registerDirectAuth(http::Server& srv, HostState& state);
 void expireAuthFailures(HostState& state);
+// Overlay pairing gate: an address that has proven the share passcode may see the LAN/MAC payload
+// behind `/api/device`. Both expect state.mutex to be held by the caller.
+void pairOverlayLocked(HostState& state, const std::string& peer);
+bool overlayPairedLocked(HostState& state, const std::string& peer);
 void registerSessionRoutes(http::Server& srv, ListenerMode mode, HostState& state);
 void registerCommonRoutes(http::Server& srv, ListenerMode mode, HostState& state);
 } // namespace tv::host_detail

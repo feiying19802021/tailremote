@@ -213,7 +213,16 @@ void registerCommonRoutes(http::Server& srv, ListenerMode mode, HostState& state
                   .set("name", deviceName())
                   .set("deviceType", deviceType())
                   .set("viewing", viewing);
-        if (!isDirect) {
+        // Pairing gate (mirrors the macOS host): the mesh identity probe must not hand every
+        // physical NIC's MAC to whoever guesses the virtual IP. Loopback (panel/CLI) and any mesh
+        // address that has proven the passcode - including this very request, the gate runs before
+        // routing - do see it.
+        bool lanVisible = false;
+        {
+            std::lock_guard lock(mutex);
+            lanVisible = local(r) || overlayPairedLocked(state, caller);
+        }
+        if (!isDirect && lanVisible) {
             writeLanList(doc.root().addArr("lan"), wol::activeLanInterfaces());
         }
         reply(res, doc);

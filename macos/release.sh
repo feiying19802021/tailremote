@@ -79,8 +79,10 @@ rm -f "$zip_path" "$tar_xz_path" "$dmg_path"
 rm -rf "$staging"
 mkdir -p "$staging"
 
-# Release gate: the pinned EasyTier node binaries ride inside the bundle, and the
-# root daemon only runs them after re-checking the copied pin next to them.
+# Release gate: the pinned EasyTier node binaries ride inside the bundle. The copied
+# pin next to them records which EasyTier release the bundle carries (its sha256 is the
+# build-time check on the downloaded asset); at run time the host trusts the tools by
+# code signature and the root daemon execs only its own root-owned installed copy.
 et_dir="$app/Contents/Resources/EasyTier"
 for et_tool in easytier-core easytier-cli; do
     [[ -x "$et_dir/$et_tool" ]] || fail "$et_dir/$et_tool is missing; run scripts/easytier/fetch.sh via build.sh"

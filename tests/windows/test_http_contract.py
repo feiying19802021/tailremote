@@ -566,7 +566,7 @@ class OverlaySession(HTTPContract):
         r = self.overlay('/')
         self.assertEqual(r[0], 200, r)
         self.assertNotIn('__trInitialStatus', self.text(r))
-        self.assertIn('<script', self.text(r))  # the real index was served, not a stub
+        self.assertIn('HTTP contract fixture', self.text(r))  # the fixture index, not a generated stub
         r = self.overlay('/?token=' + self.overlay_token)
         self.assertEqual(r[0], 200, r)
         self.assertIn('__trInitialStatus', self.text(r))

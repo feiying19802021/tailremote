@@ -74,9 +74,16 @@ class MacOSReleaseContractTest(unittest.TestCase):
                 set -euo pipefail
                 echo "build.sh SIGN_IDENTITY=${{SIGN_IDENTITY:-}} HARDENED_RUNTIME=${{HARDENED_RUNTIME:-}}" >> "{log_file}"
                 app="$PWD/.build/TailRemote.app"
-                mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/Web"
+                mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/Web" \
+                         "$app/Contents/Resources/EasyTier"
                 printf 'binary' > "$app/Contents/MacOS/TailRemote"
                 printf '<html></html>' > "$app/Contents/Resources/Web/index.html"
+                # build.sh also stages the pinned EasyTier node binaries that release.sh gates on.
+                printf '#!/bin/sh\n' > "$app/Contents/Resources/EasyTier/easytier-core"
+                printf '#!/bin/sh\n' > "$app/Contents/Resources/EasyTier/easytier-cli"
+                chmod +x "$app/Contents/Resources/EasyTier/easytier-core" \
+                         "$app/Contents/Resources/EasyTier/easytier-cli"
+                printf '{{"version":"2.6.4","targets":{{}}}}\n' > "$app/Contents/Resources/EasyTier/version.json"
                 """,
             )
             _write_exe(

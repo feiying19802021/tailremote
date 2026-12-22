@@ -1,3 +1,12 @@
+// DPAPI (CryptProtectData / CRYPTPROTECT_LOCAL_SYSTEM) is only declared by wincrypt.h for
+// Vista+ SDK guards, and this target does not set _WIN32_WINNT itself - pin it before any
+// header can pull the SDK defaults in.
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+#ifndef NTDDI_VERSION
+#define NTDDI_VERSION 0x0A000000
+#endif
 #include "EasyTierConfig.h"
 #include "Preferences.h"
 #include "SettingsStore.h"
@@ -413,8 +422,8 @@ std::string joinPeerEndpoints(const std::vector<std::string>& peers) {
 LaunchPlan buildLaunchPlan(const Config& cfg, std::string_view machineId,
                            const std::vector<uint32_t>& takenHostOrder) {
     LaunchPlan plan;
-    auto fail = [&](const char* msg) {
-        plan.error = msg;
+    auto fail = [&](std::string_view msg) {
+        plan.error = std::string(msg);
         return plan;
     };
     if (!cfg.enabled) return fail("EasyTier is disabled.");

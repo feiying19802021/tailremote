@@ -386,7 +386,7 @@ WakeResult wakeInterfaces(const std::vector<LanInterface>& interfaces, std::stri
                 return {false, false, {}, {}, err.empty() ? "Could not send Wake-on-LAN packet." : std::move(err), {}, status};
             }
             return {true, false, iface.mac,
-                    localDeviceName.empty() ? std::string("This PC") : std::string(localDeviceName), {}, 200};
+                    localDeviceName.empty() ? std::string("This PC") : std::string(localDeviceName), {}, {}, 200};
         }
     }
     // Cross-host WoL relay used the removed tailscale-HTTPS peer hop and is deferred for the

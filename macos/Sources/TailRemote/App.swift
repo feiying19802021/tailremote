@@ -101,7 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let transfer = host.transfer
         server = HostHTTPServer(
             webRoot: resources,
-            port: uiTestMode ? 0 : TSAccess.localPort,
+            port: uiTestMode ? 0 : EasyTierAccess.localPort,
             handler: { [host] request in
                 await host.handle(request)
             },
@@ -125,15 +125,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             },
             localKeyURL: uiTestMode ? nil : LocalKeyStore.defaultURL
         )
-        host.onDirectConfigChanged = { [server] config, done in
-            guard let server else { done(nil); return }
+        host.onDirectConfigChanged = { [server, weak self] config, done in
+            guard let self, let server else { done(nil); return }
             Task {
                 do {
                     try await server.configureDirect(config)
+                    // The overlay listener shares the same passcode, so it must rebind with it.
+                    await self.bindOverlayListener()
                     await MainActor.run { done(nil) }
                 } catch {
                     await MainActor.run { done(error) }
                 }
+            }
+        }
+        host.onEasyTierChanged = { [weak self] config, _, done in
+            guard let self else { done(nil); return }
+            Task { @MainActor in
+                let message = await self.applyEasyTierConfig(config)
+                done(message.map { EasyTierValidationError($0) })
             }
         }
         Task {
@@ -182,19 +191,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.mainWindow?.model.refreshLocal()
                 }
                 self.updater.startAutomaticChecks()
-                self.startTailnetObservers()
-                await self.connectTailnet()
+                self.startOverlayObservers()
+                await self.connectOverlay()
+                await self.applyEasyTierConfig(self.host.easyTierConfig)
             } catch {
                 self.startupError = error.localizedDescription
             }
         }
     }
 
-    private var logTailnetErrors = false
-    private lazy var tailnetRecovery = TailnetRecoveryController(
+    private var logOverlayErrors = false
+    private lazy var overlayRecovery = EasyTierRecoveryController(
         sync: { [weak self] in
             guard let self else { return true }
-            return await self.executeTailnetSync(logErrors: self.logTailnetErrors)
+            return await self.executeOverlaySync(logErrors: self.logOverlayErrors)
         }
     )
     private var wakeObserver: NSObjectProtocol?
@@ -202,7 +212,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let pathMonitorQueue = DispatchQueue(label: "com.reddawn.tailremote.path-monitor", qos: .utility)
     private var lastNetworkPathStatus: NWPath.Status?
 
-    private func startTailnetObservers() {
+    private func startOverlayObservers() {
         if wakeObserver == nil {
             wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
                 forName: NSWorkspace.didWakeNotification,
@@ -210,7 +220,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 queue: .main
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    self?.tailnetRecovery.handleWake()
+                    self?.overlayRecovery.handleWake()
+                    // EasyTier's macOS TUN can come back half-dead after sleep (#2049): if the
+                    // overlay reports no peers or routes after the wake, restart the node.
+                    self?.restartOverlayNodeIfStale()
                 }
             }
         }
@@ -223,7 +236,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     let hadInitialSnapshot = self.lastNetworkPathStatus != nil
                     self.lastNetworkPathStatus = status
                     if hadInitialSnapshot && status == .satisfied {
-                        self.tailnetRecovery.handleNetworkSatisfied(isConnected: self.isTailnetOnline)
+                        self.overlayRecovery.handleNetworkSatisfied(isConnected: self.isOverlayOnline)
                     }
                 }
             }
@@ -241,7 +254,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !uiTestMode, let server {
             LocalKeyStore.remove(at: LocalKeyStore.defaultURL, matching: server.localKey)
         }
-        tailnetRecovery.stop()
+        overlayRecovery.stop()
         menuDiscoveryGen &+= 1
         pathMonitor?.cancel()
         pathMonitor = nil
@@ -251,46 +264,121 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func connectTailnet() async {
-        await syncTailnetStatus(logErrors: true)
+    private func connectOverlay() async {
+        await syncOverlayStatus(logErrors: true)
         mainWindow?.model.refreshPeers(skipSync: true)
     }
 
-    private func syncTailnetStatus(logErrors: Bool = false) async {
+    private func syncOverlayStatus(logErrors: Bool = false) async {
         #if !TAILREMOTE_RELEASE_APP || TAILREMOTE_UI_TEST
         if UITestHarness.isEnabled(CommandLine.arguments) { return }
         #endif
-        if logErrors { logTailnetErrors = true }
-        await tailnetRecovery.performSync()
+        if logErrors { logOverlayErrors = true }
+        await overlayRecovery.performSync()
     }
 
-    private var isTailnetOnline: Bool { host.access?.online == true }
+    private var isOverlayOnline: Bool { host.access?.online == true }
 
-    private func executeTailnetSync(logErrors: Bool) async -> Bool {
-        let wasConnected = isTailnetOnline
+    private func executeOverlaySync(logErrors: Bool) async -> Bool {
+        let wasConnected = isOverlayOnline
+        guard host.easyTierConfig.enabled else {
+            host.access = nil
+            host.networkError = nil
+            await bindOverlayListener()
+            mainWindow?.model.refreshLocal()
+            return false
+        }
         do {
-            let access = try await TSAccess.connectWithGrace(wasConnected: wasConnected)
-            guard !Task.isCancelled else { return isTailnetOnline }
-            await server.setRemoteURL(access.url)
+            let access = try await EasyTierAccess.connectWithGrace(wasConnected: wasConnected)
+            guard !Task.isCancelled else { return isOverlayOnline }
             host.access = access
-            host.networkError = access.online ? nil : TSAccess.AccessError.reconnecting.errorDescription
+            host.networkError = access.problem
+            host.easyTierDaemonRunning = true
+            await bindOverlayListener()
         } catch is CancellationError {
-            return isTailnetOnline
+            return isOverlayOnline
         } catch {
-            guard !Task.isCancelled else { return isTailnetOnline }
-            if TSAccess.preservesRemoteOriginOnError(error) {
-                await server.markRemoteUnavailable()
-            } else {
-                await server.setRemoteURL(nil)
-            }
+            guard !Task.isCancelled else { return isOverlayOnline }
             host.access = nil
             host.networkError = error.localizedDescription
             if logErrors {
-                NSLog("TailRemote Tailscale: %@", error.localizedDescription)
+                NSLog("TailRemote EasyTier: %@", error.localizedDescription)
             }
         }
         mainWindow?.model.refreshLocal()
-        return isTailnetOnline
+        return isOverlayOnline
+    }
+
+    /// Binds the overlay HTTP listener to the node's current virtual IPv4 and refreshes the live
+    /// peer allowlist. Rebinding is throttled: the peer set updates in place.
+    private func bindOverlayListener() async {
+        guard let server else { return }
+        guard host.easyTierConfig.enabled, let access = host.access,
+              let virtualIPv4 = access.addresses.first(where: { !$0.contains(":") }) else {
+            do {
+                try await server.configureOverlay(HostHTTPServer.OverlayListenerConfig(), peerIPv4s: [])
+            } catch {
+                host.easyTierError = error.localizedDescription
+            }
+            return
+        }
+        var config = HostHTTPServer.OverlayListenerConfig()
+        config.enabled = true
+        config.bindIPv4 = virtualIPv4
+        config.port = EasyTierAccess.remotePort
+        config.token = host.directConfig.token
+        config.selfIPv4s = Set(access.addresses)
+        do {
+            try await server.configureOverlay(config, peerIPv4s: Set(access.peers.compactMap(\.ipv4)))
+            host.easyTierError = nil
+        } catch {
+            host.easyTierError = error.localizedDescription
+        }
+    }
+
+    /// Asks the root daemon to (re)start or stop the supervised node, then rebinds the listener.
+    @discardableResult
+    private func applyEasyTierConfig(_ config: EasyTierConfig) async -> String? {
+        guard !UITestHarness.isEnabled(CommandLine.arguments) else { return nil }
+        guard config.enabled else {
+            let status = EasyTierDaemonClient.shared.stop()
+            host.easyTierDaemonRunning = status?.running == true
+            host.access = nil
+            await bindOverlayListener()
+            return nil
+        }
+        host.ensureShareToken { _ in }
+        let machineID = EasyTierConfig.machineID
+        let taken = Set((host.access?.peers ?? []).compactMap(\.ipv4))
+        let args = config.easyTierCoreArguments(
+            networkSecret: config.networkSecret,
+            machineID: machineID,
+            takenIPv4: taken
+        )
+        let fingerprint = config.fingerprint(networkSecret: config.networkSecret, machineID: machineID)
+        let status = EasyTierDaemonClient.shared.start(args: args, fingerprint: fingerprint)
+        host.easyTierDaemonRunning = status?.running == true
+        if let message = status?.lastError {
+            host.easyTierError = message
+            return message
+        }
+        await syncOverlayStatus()
+        return nil
+    }
+
+    private func restartOverlayNodeIfStale() {
+        guard host.easyTierConfig.enabled else { return }
+        let stale = host.access == nil || (host.access?.peers.isEmpty ?? true)
+        guard stale else { return }
+        let config = host.easyTierConfig
+        let machineID = EasyTierConfig.machineID
+        let args = config.easyTierCoreArguments(
+            networkSecret: config.networkSecret,
+            machineID: machineID,
+            takenIPv4: Set((host.access?.peers ?? []).compactMap(\.ipv4))
+        )
+        let fingerprint = config.fingerprint(networkSecret: config.networkSecret, machineID: machineID)
+        _ = EasyTierDaemonClient.shared.restart(args: args, fingerprint: fingerprint)
     }
 
     private static let peerItemTag = 100
@@ -354,7 +442,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(withTitle: AppLanguage.t("menu.open"), action: #selector(openMainWindow), keyEquivalent: ",").target = self
         if host.networkError != nil {
-            menu.addItem(withTitle: AppLanguage.t("menu.connectTailscale"), action: #selector(connectAgain), keyEquivalent: "").target = self
+            menu.addItem(withTitle: AppLanguage.t("menu.connectEasyTier"), action: #selector(connectAgain), keyEquivalent: "").target = self
         }
         let updateTitle: String?
         switch updater.state {
@@ -600,20 +688,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NonModalAlert.presentError(
                 tag: "open-peer-failed",
                 title: AppLanguage.t("alert.openFailed", ["name": fallbackTitle]),
-                summary: AppLanguage.t("alert.checkTailscale"),
+                summary: AppLanguage.t("alert.checkEasyTier"),
                 context: "Open remote desktop (\(fallbackTitle))",
                 rawError: error.localizedDescription,
-                status: "peer=\(fallbackTitle), tailscaleConnected=\(self.host.access != nil), networkError=\(self.host.networkError ?? "none")"
+                status: "peer=\(fallbackTitle), overlayConnected=\(self.host.access != nil), networkError=\(self.host.networkError ?? "none")"
             )
         }
-        TSAccess.peers { [weak self] result in
+        EasyTierAccess.peers { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
                 switch result {
                 case .failure(let error):
                     presentError(error)
                 case .success(let nodes):
-                    guard let node = nodes.first(where: { $0.ID == id && $0.Online }),
+                    guard let node = nodes.first(where: { $0.idString == id && $0.online }),
                           let url = node.url else {
                         presentError(CocoaError(.fileNoSuchFile))
                         return
@@ -654,9 +742,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let model = HubViewModel(
                 host: host,
                 updater: updater,
-                onSyncTailnet: { [weak self] done in
+                onSyncOverlay: { [weak self] done in
                     Task {
-                        await self?.syncTailnetStatus()
+                        await self?.syncOverlayStatus()
                         done()
                     }
                 },
@@ -674,7 +762,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         mainWindow?.show(refreshPeers: refreshPeers)
     }
 
-    @objc private func connectAgain() { Task { await connectTailnet() } }
+    @objc private func connectAgain() {
+        Task {
+            await connectOverlay()
+            await applyEasyTierConfig(host.easyTierConfig)
+        }
+    }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         openMainWindow()

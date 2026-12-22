@@ -11,6 +11,8 @@ struct MediaTransportOfferOptions {
     var hevcLevel: Int? = nil
     var audio: Bool = false
     var hostIPs: [String]
+    /// Overlay CIDRs (node subnet + peer /32s) installed as the tailrtc ICE allowlist.
+    var overlayCIDRs: [String] = []
     var direct: Bool = false
     var fixedBenchmarkBitrateBps: Int? = nil
 }
@@ -168,8 +170,8 @@ final class MediaEngine {
             if let height = snap.height { summary["height"] = height }
             if let framesEncoded = snap.framesEncoded { summary["framesEncoded"] = framesEncoded }
             if let fps = snap.fps { summary["fps"] = fps }
-            if !session.direct, let viewerID = session.viewer?.ID,
-               let path = TSAccess.connectionPath(for: viewerID, fallback: session.viewer?.networkPath) {
+            if !session.direct, let viewerID = session.viewer?.idString,
+               let path = EasyTierAccess.connectionPath(for: viewerID, fallback: session.viewer?.networkPath) {
                 summary["networkPath"] = path
             }
             summaries.append(summary)
@@ -178,12 +180,12 @@ final class MediaEngine {
     }
 
     func isControlled(by nodeID: String) -> Bool {
-        sessions.values.contains { $0.viewer?.ID == nodeID }
+        sessions.values.contains { $0.viewer?.idString == nodeID }
     }
 
     func hasViewer(address: String?) -> Bool {
         guard let address else { return false }
-        return sessions.values.contains { $0.viewer?.TailscaleIPs?.contains(address) == true }
+        return sessions.values.contains { $0.viewer?.ipv4 == address || $0.viewer?.ipv6 == address }
     }
 
     func endDirectViewers() {
@@ -194,7 +196,7 @@ final class MediaEngine {
 
     func endViewers(address: String?) {
         guard let address else { return }
-        for (id, session) in sessions where session.viewer?.TailscaleIPs?.contains(address) == true {
+        for (id, session) in sessions where session.viewer?.ipv4 == address || session.viewer?.ipv6 == address {
             session.notifyDirectionChange()
             close(sessionID: id)
         }
@@ -210,14 +212,14 @@ final class MediaEngine {
         guard let session = sessions[sessionID] else { return .notFound }
         guard session.direct == direct, let callerIP else { return .forbidden }
         if session.ownerClientIP == callerIP { return .allowed }
-        if session.viewer?.TailscaleIPs?.contains(where: { $0.lowercased() == callerIP }) == true {
+        if session.viewer?.ipv4?.lowercased() == callerIP || session.viewer?.ipv6?.lowercased() == callerIP {
             return .allowed
         }
         return .forbidden
     }
 
     func answer(sdp: String, displayID: CGDirectDisplayID, fps: Int, maxBitrateMbps: Int? = nil, showCursor: Bool = false, codec: String?,
-                preferredCodec: String? = nil, hevcLevel: Int? = nil, maxCaptureSize: (width: Int, height: Int)? = nil, audio: Bool, hostIPs: [String], viewer: TSAccess.Node?, direct: Bool = false, ownerClientIP: String? = nil, switchDirection: Bool, clientID: String? = nil, trace: Bool = false) async throws -> (sessionID: String, sdp: String) {
+                preferredCodec: String? = nil, hevcLevel: Int? = nil, maxCaptureSize: (width: Int, height: Int)? = nil, audio: Bool, hostIPs: [String], overlayCIDRs: [String] = [], viewer: EasyTierAccess.Peer?, direct: Bool = false, ownerClientIP: String? = nil, switchDirection: Bool, clientID: String? = nil, trace: Bool = false) async throws -> (sessionID: String, sdp: String) {
         let id = UUID().uuidString
         let transport = try backend.makeSession()
         let capture = MediaCapture(transport: transport)
@@ -270,6 +272,7 @@ final class MediaEngine {
                 hevcLevel: hevcLevel,
                 audio: audio,
                 hostIPs: hostIPs,
+                overlayCIDRs: overlayCIDRs,
                 direct: direct,
                 fixedBenchmarkBitrateBps: fixedRateBps
             )
@@ -358,8 +361,8 @@ final class MediaEngine {
         #endif
         var result = await session.transport.stats(includeExtended: includeExtended)
         guard sessions[sessionID] === session else { return nil }
-        if !session.direct, let viewerID = session.viewer?.ID,
-           let path = TSAccess.connectionPath(for: viewerID, fallback: session.viewer?.networkPath) {
+        if !session.direct, let viewerID = session.viewer?.idString,
+           let path = EasyTierAccess.connectionPath(for: viewerID, fallback: session.viewer?.networkPath) {
             result["networkPath"] = path
         }
         #if !TAILREMOTE_RELEASE_APP
@@ -400,7 +403,7 @@ private final class ActiveSession {
     let transport: TailRTCSession
     let capture: MediaCapture
     private(set) var displayID: CGDirectDisplayID
-    let viewer: TSAccess.Node?
+    let viewer: EasyTierAccess.Peer?
     let direct: Bool
     let ownerClientIP: String?
     let clientID: String?
@@ -419,7 +422,7 @@ private final class ActiveSession {
     private var cursorTask: Task<Void, Never>?
     private var lastCursorShape: String = "default"
 
-    init(transport: TailRTCSession, capture: MediaCapture, displayID: CGDirectDisplayID, viewer: TSAccess.Node?, direct: Bool, ownerClientIP: String? = nil, clientID: String? = nil) {
+    init(transport: TailRTCSession, capture: MediaCapture, displayID: CGDirectDisplayID, viewer: EasyTierAccess.Peer?, direct: Bool, ownerClientIP: String? = nil, clientID: String? = nil) {
         self.transport = transport
         self.capture = capture
         self.displayID = displayID

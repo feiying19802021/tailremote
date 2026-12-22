@@ -528,6 +528,14 @@ enum PrivilegedInputDaemon {
                     for session in sessions.values { session.releaseHeld() }
                     sessions.removeAll()
                 }
+            },
+            onControl: { message in
+                // The root daemon is the only process that starts or stops easytier-core.
+                EasyTierSupervisor.shared.handle(EasyTierDaemon.Request(
+                    action: EasyTierDaemon.Action(rawValue: (message[EasyTierDaemon.key] as? String) ?? "") ?? .status,
+                    args: (message["args"] as? [String]) ?? [],
+                    fingerprint: (message["fingerprint"] as? String) ?? ""
+                ))
             }
         )
     }
@@ -539,7 +547,8 @@ enum PrivilegedInputDaemon {
         isAuthorized: (uid_t) -> Bool,
         onRelease: (String) -> Void,
         onDispatch: (String, CGDirectDisplayID, Data) -> Void,
-        onReleaseAll: () -> Void
+        onReleaseAll: () -> Void,
+        onControl: (([String: Any]) -> [String: Any]?)? = nil
     ) {
         registry?.register(fd: fd, peerUID: peerUID)
         defer {
@@ -568,6 +577,19 @@ enum PrivilegedInputDaemon {
                 }
                 guard !line.isEmpty,
                       let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
+                    continue
+                }
+                if obj[EasyTierDaemon.key] is String, let onControl {
+                    if let reply = onControl(obj),
+                       JSONSerialization.isValidJSONObject(reply),
+                       let encoded = try? JSONSerialization.data(withJSONObject: reply),
+                       !encoded.contains(0x0A), !encoded.contains(0x0D) {
+                        var line = encoded
+                        line.append(0x0A)
+                        _ = line.withUnsafeBytes { raw in
+                            Darwin.write(fd, raw.baseAddress, raw.count)
+                        }
+                    }
                     continue
                 }
                 if (obj["action"] as? String) == "release",

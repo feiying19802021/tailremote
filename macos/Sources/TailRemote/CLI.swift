@@ -7,7 +7,7 @@ enum TailRemoteCLI {
     static func shouldHandle(_ args: [String]) -> Bool {
         guard args.count >= 2 else { return false }
         switch args[1] {
-        case "start", "stop", "url", "status", "update", "display", "direct", "wake", "help", "--help", "-h":
+        case "start", "stop", "url", "status", "update", "display", "direct", "easytier", "wake", "help", "--help", "-h":
             return true
         default:
             return false
@@ -47,6 +47,8 @@ enum TailRemoteCLI {
             code = runDisplay(args: rest)
         case "direct":
             code = runDirect(args: rest)
+        case "easytier":
+            code = runEasyTier(args: rest)
         case "wake":
             code = runWake(args: rest)
         default:
@@ -59,24 +61,26 @@ enum TailRemoteCLI {
     @inline(never)
     private static func printHelp() {
         puts("""
-        TailRemote - Remote desktop over Tailscale
+        TailRemote - Remote desktop over EasyTier
 
         Usage:
           tailremote                         Open the TailRemote desktop window
           tailremote start [--headless]      Launch host in background and wait until ready
           tailremote stop                    Stop the running TailRemote host
-          tailremote status                  Show host status, URL, displays, and online peers
-          tailremote url                     Print this device's HTTPS remote desktop URL
+          tailremote status                  Show host status, URL, displays, and overlay peers
+          tailremote url                     Print this device's remote desktop URL
           tailremote update                  Check for updates and install if available
           tailremote display add --width W --height H [--hidpi]
                                              Create a virtual display
           tailremote display remove          Remove the virtual display
+          tailremote easytier on|off         Start or stop the bundled EasyTier node
           tailremote direct on [--port N]    Enable Direct Network (LAN / VPN) listener
           tailremote direct off              Disable Direct Network listener
           tailremote direct rotate-token     Generate a new Direct Network access token
           tailremote wake <peer|mac>         Send Wake-on-LAN packet to an offline peer or MAC
           tailremote --help                  Show this help message
 
+        Overlay diagnostics: easytier-cli peer | easytier-cli route | easytier-cli stun
         Troubleshooting & agent guide: https://tailremote.com/SKILL.md
         """)
     }
@@ -133,7 +137,7 @@ enum TailRemoteCLI {
             return fail(notRunningMsg)
         }
         guard let url = rawStr(status, "url"), !url.isEmpty else {
-            return fail(rawStr(status, "networkError") ?? "Tailscale HTTPS URL is not ready yet.")
+            return fail(rawStr(status, "networkError") ?? "EasyTier URL is not ready yet.")
         }
         out(url)
         return 0
@@ -195,16 +199,15 @@ enum TailRemoteCLI {
     @inline(never)
     private static func discoverPeerLines() -> (lines: [String], error: String?) {
         do {
-            let nodes = try TSAccess.peersSync()
+            let nodes = try EasyTierAccess.peersSync()
             let peers = try PeerDiscovery.discoverSync(recent: [:], nodes: nodes)
-            var byID: [String: TSAccess.Node] = [:]
-            for n in nodes { byID[n.ID] = n }
+            var byID: [String: EasyTierAccess.Peer] = [:]
+            for n in nodes { byID[n.idString] = n }
             var lines: [String] = []
             for peer in peers {
                 let node = byID[peer.id]
                 let url = node?.url?.absoluteString ?? ""
                 var meta = ""
-                if let os = node?.OS, !os.isEmpty { appendMeta(&meta, os) }
                 appendMeta(&meta, peer.available ? "online" : "offline")
                 if peer.available {
                     let path = peer.networkPath ?? ""
@@ -216,6 +219,12 @@ enum TailRemoteCLI {
                     } else if !ms.isEmpty {
                         appendMeta(&meta, ms)
                     }
+                }
+                if let node {
+                    if let tunnel = node.tunnelProto, !tunnel.isEmpty { appendMeta(&meta, "tunnel=" + tunnel) }
+                    if let loss = node.lossRate { appendMeta(&meta, "loss=" + String(format: "%.1f", loss) + "%") }
+                    appendMeta(&meta, "cost=" + String(node.cost))
+                    if let nat = node.natType, !nat.isEmpty { appendMeta(&meta, "nat=" + nat) }
                 }
                 var summary = peer.name + " (" + meta + ")"
                 if !url.isEmpty { summary += ": " + url }
@@ -308,7 +317,7 @@ enum TailRemoteCLI {
             var cfg = SettingsStore.loadDirectNetwork()
             if let enabled = setEnabled { cfg.enabled = enabled }
             if let port = setPort {
-                guard (1024...65535).contains(port), port != Int(TSAccess.localPort), port != TSAccess.remotePort else {
+                guard (1024...65535).contains(port), port != Int(EasyTierAccess.localPort), port != Int(EasyTierAccess.remotePort) else {
                     return failC("Direct port must be between 1024 and 65535 (excluding 7443 and 17581).")
                 }
                 cfg.port = UInt16(port)
@@ -415,6 +424,101 @@ enum TailRemoteCLI {
         }
     }
 
+    /// `tailremote easytier on|off|status [--config-server URL] [--network NAME] [--node H:P ...]`
+    @inline(never)
+    private static func runEasyTier(args: [String]) -> Int32 {
+        guard let action = args.first else {
+            return failC("Usage: tailremote easytier on | off | status [--config-server URL] [--network NAME] [--node HOST:PORT]")
+        }
+        var payload: [String: Any] = [:]
+        switch action {
+        case "on": payload["enabled"] = true
+        case "off": payload["enabled"] = false
+        case "status":
+            guard let status = fetchStatus() else { return fail(notRunningMsg) }
+            printSectionC("EasyTier:", easyTierLines(dictVal(status, "easytier")))
+            return 0
+        default:
+            return fail("Unknown easytier subcommand: " + action)
+        }
+
+        var i = 1
+        while i < args.count {
+            let arg = args[i]
+            guard i + 1 < args.count else { return fail("Missing value after \(arg)") }
+            let value = args[i + 1]
+            switch arg {
+            case "--config-server": payload["configServerURL"] = value
+            case "--network": payload["networkName"] = value
+            case "--secret": payload["networkSecret"] = value
+            case "--subnet": payload["subnet"] = value
+            case "--ip": payload["virtualIPv4"] = value
+            case "--node":
+                var nodes = (payload["peers"] as? [String]) ?? []
+                nodes.append(value)
+                payload["peers"] = nodes
+            default:
+                return fail("Unknown flag: " + arg)
+            }
+            i += 2
+        }
+        if payload["mode"] == nil, payload["configServerURL"] != nil {
+            payload["mode"] = EasyTierMode.configServer.rawValue
+        }
+
+        let body = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
+        let result = localRequest(method: "POST", path: "/api/easytier", body: body, timeout: 15)
+        guard case .response(let code, let data) = result, code == 200, let obj = parseJSON(data) else {
+            return failRequest(result, fallback: "Could not update EasyTier settings.")
+        }
+        printSectionC("EasyTier:", easyTierLines(obj))
+        return 0
+    }
+
+    @inline(never)
+    private static func easyTierLines(_ obj: NSDictionary?) -> [String] {
+        guard let obj else { return ["not available"] }
+        let enabled = boolVal(obj, "enabled")
+        let running = boolVal(obj, "running")
+        let mode = rawStr(obj, "mode") ?? "manual"
+        var head: [String] = [enabled ? (running ? "running" : "starting") : "disabled", mode]
+        if mode == "config-server" {
+            let host = rawStr(obj, "configServerHost") ?? ""
+            if !host.isEmpty { head.append(host) }
+        } else {
+            let network = rawStr(obj, "networkName") ?? ""
+            if !network.isEmpty { head.append("network=" + network) }
+        }
+        let addresses = strsVal(obj, "addresses")
+        if let first = addresses.first, !first.isEmpty {
+            head.append("ip=" + first)
+        }
+        if let subnet = str(obj, "subnet") { head.append("subnet=" + subnet) }
+        if obj["mtu"] is NSNumber { head.append("mtu=" + String(intVal(obj, "mtu"))) }
+        var lines = [head.joined(separator: " · ")]
+        let peers = dictsVal(obj, "peers")
+        if peers.isEmpty {
+            lines.append("no overlay peers")
+        }
+        for peer in peers {
+            var meta: [String] = []
+            if let ipv4 = str(peer, "ipv4") { meta.append(ipv4) }
+            meta.append("cost=" + String(intVal(peer, "cost")))
+            if obj["mode"] as? String != "config-server", peer["latencyMs"] is NSNumber {
+                meta.append(String(format: "%.1fms", (peer["latencyMs"] as? Double) ?? 0))
+            }
+            if peer["lossRate"] is NSNumber {
+                meta.append(String(format: "loss=%.1f%%", (peer["lossRate"] as? Double) ?? 0))
+            }
+            if let tunnel = str(peer, "tunnelProto") { meta.append("tunnel=" + tunnel) }
+            if let path = str(peer, "path") { meta.append(path) }
+            lines.append((str(peer, "hostname") ?? "peer") + " (" + meta.joined(separator: " ") + ")")
+        }
+        if let problem = str(obj, "problem") { lines.append(problem) }
+        if let error = str(obj, "error") { lines.append(error) }
+        return lines
+    }
+
     // MARK: - Helpers
 
     @inline(never)
@@ -428,6 +532,8 @@ enum TailRemoteCLI {
         let directEnabled = boolVal(direct, "enabled")
         let directURLs = strsVal(direct, "urls")
         let directPort = optInt(direct, "port") ?? Int(DirectNetworkConfig.defaultPort)
+        let easyTier = dictVal(status, "easytier")
+        let easyTierEnabled = boolVal(easyTier, "enabled")
         let update = dictVal(status, "update")
         let version = rawStr(update, "current") ?? rawStr(update, "currentVersion")
         let availableVersion = rawStr(update, "available")
@@ -439,10 +545,10 @@ enum TailRemoteCLI {
         if !accessibility {
             actions.append("Enable Accessibility for TailRemote in System Settings -> Privacy & Security -> Accessibility.")
         }
-        let tailscaleReady = url?.isEmpty == false && networkError == nil
+        let overlayReady = url?.isEmpty == false && networkError == nil
         let directReady = directEnabled && boolVal(direct, "listening") && !directURLs.isEmpty && direct?["error"] == nil
-        if !tailscaleReady && !directReady {
-            actions.append(rawStr(direct, "error") ?? networkError ?? "Connect Tailscale and enable HTTPS on your tailnet, or enable Direct Network (`tailremote direct on`).")
+        if !overlayReady && !directReady {
+            actions.append(rawStr(direct, "error") ?? networkError ?? "Start EasyTier (`tailremote easytier on`), or enable Direct Network (`tailremote direct on`).")
         }
         if displays.isEmpty {
             actions.append("No display detected. Run `tailremote display add --width 1920 --height 1080 --hidpi` to create a virtual display.")
@@ -464,8 +570,8 @@ enum TailRemoteCLI {
             }
             if hasRelay {
                 relayedRegions = relayedRegions.insertionSorted(by: <)
-                let derp = relayedRegions.isEmpty ? "DERP" : "DERP (" + relayedRegions.joined(separator: ", ") + ")"
-                hints.append("Active session is relayed via " + derp + ". Run `tailscale netcheck` and check proxy bypass (Tailscale app, 100.64.0.0/10, fd7a:115c:a1e0::/48), IPv6, or router UPnP/NAT-PMP.")
+                let hop = relayedRegions.isEmpty ? "an EasyTier relay" : relayedRegions.joined(separator: ", ")
+                hints.append("Active session is relayed via " + hop + ". Run `easytier-cli peer`, `easytier-cli route` and `easytier-cli stun`, and check the relay node's port forwarding (UDP 11010+) or its own public peer.")
             }
         }
 
@@ -490,6 +596,12 @@ enum TailRemoteCLI {
         outKV("Host:     ", "macOS " + osStr + " (" + arch + "), codecs=" + (codecList.isEmpty ? "none" : codecList))
         puts(ready ? "Status:   Ready" : "Status:   Action required")
         outKV("URL:      ", url ?? "(unavailable)")
+        if easyTierEnabled {
+            let easyTierLines = easyTierLines(easyTier)
+            printSection("EasyTier:  " + (easyTierLines.first ?? ""), Array(easyTierLines.dropFirst()))
+        } else {
+            puts("EasyTier: disabled")
+        }
         if directEnabled {
             printSection("Direct:   enabled (port " + String(directPort) + ")", directURLs)
         } else {

@@ -454,6 +454,28 @@ final class TailRTCSession {
         return (rc, rc == 0 ? String(cString: answerBuf) : "")
     }
 
+    /// Installs the overlay allowlist before enabling overlay-only mode: the node's subnet plus a
+    /// host route per current peer, so only EasyTier addresses can reach the media socket.
+    /// Direct (LAN) sessions keep the unrestricted socket, exactly as before.
+    private func applyOverlayRestrictions(rtc: OpaquePointer, options: MediaTransportOfferOptions) {
+        let limit = Int(TAILRTC_OVERLAY_MAX_CIDRS)
+        let cidrs = (options.direct ? [] : options.overlayCIDRs).prefix(limit)
+        guard !cidrs.isEmpty else {
+            tailrtc_set_overlay_only(rtc, 0)
+            return
+        }
+        let cStrings: [UnsafeMutablePointer<CChar>] = cidrs.compactMap { strdup($0) }
+        defer { for ptr in cStrings { free(ptr) } }
+        let cConstPtrs: [UnsafePointer<CChar>?] = cStrings.map { UnsafePointer($0) }
+        let rc: Int32 = cConstPtrs.withUnsafeBufferPointer { buf in
+            tailrtc_set_overlay_cidrs(rtc, buf.baseAddress, Int32(cConstPtrs.count))
+        }
+        if rc != 0 {
+            NSLog("TailRemote: rejected EasyTier overlay allowlist (rc=\(rc)); overlay-only mode left off")
+        }
+        tailrtc_set_overlay_only(rtc, rc == 0 ? 1 : 0)
+    }
+
     @MainActor
     func negotiateOffer(
         _ options: MediaTransportOfferOptions,
@@ -481,7 +503,7 @@ final class TailRTCSession {
         }
 
         tailrtc_set_preferred_codec(rtc, wantHEVC ? "H265" : "H264")
-        tailrtc_set_tailscale_only(rtc, options.direct ? 0 : 1)
+        applyOverlayRestrictions(rtc: rtc, options: options)
         if let fixedBps {
             tailrtc_set_bitrate_limits(rtc, UInt32(fixedBps), UInt32(fixedBps))
         } else {

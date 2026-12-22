@@ -1,0 +1,275 @@
+import Darwin
+import Foundation
+import XCTest
+@testable import TailRemote
+
+/// Overlay listener auth contract: bound to the node's virtual address, only reachable from current
+/// EasyTier peers, token-gated with the Direct-mode passcode, and never trusting forwarding headers.
+///
+/// The listener is bound to a loopback alias so the TCP source address is observable (127.0.0.1);
+/// the peer/self address sets are the values `EasyTierAccess` would report for a real overlay.
+final class EasyTierListenerAuthTests: XCTestCase {
+    private var root: URL!
+    private var server: HostHTTPServer!
+    private var runTask: Task<Void, Error>?
+    private let bindIPv4 = "127.0.0.2"
+    private let peerIP = "127.0.0.1"
+    private let selfIP = "127.0.0.9"
+    private let secret = "ABC123"
+    private var port: UInt16 = 0
+    private var authority: String { "\(bindIPv4):\(port)" }
+    private var origin: String { "http://\(authority)" }
+
+    override func setUp() async throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("TailRemote-overlay-\(UUID())")
+        let webRoot = root.appendingPathComponent("Web")
+        try FileManager.default.createDirectory(at: webRoot, withIntermediateDirectories: true)
+        try Data("<!doctype html><html><head></head><body><script></script></body></html>".utf8)
+            .write(to: webRoot.appendingPathComponent("index.html"))
+
+        server = HostHTTPServer(
+            webRoot: webRoot,
+            port: 0,
+            handler: { request in
+                try .json([
+                    "path": request.path,
+                    "method": request.method,
+                    "local": request.local,
+                    "direct": request.direct,
+                    "overlay": request.overlay,
+                    "clientIP": request.clientIP ?? "",
+                    "host": request.hostHeader ?? "",
+                    "token": request.directToken ?? ""
+                ])
+            },
+            createUpload: { _, _, _, _, _, _ in throw SocketFailure("unused") },
+            downloadLookup: { _ in nil }
+        )
+        let instance = server!
+        runTask = Task { try await instance.run() }
+        try await instance.waitUntilListening()
+        port = try XCTUnwrap(await instance.listeningPort)
+    }
+
+    override func tearDown() async throws {
+        await server?.stop()
+        runTask?.cancel()
+        _ = await runTask?.result
+        if let root { try? FileManager.default.removeItem(at: root) }
+    }
+
+    private func configureOverlay(peers: Set<String>, selfIPv4s: Set<String>, enabled: Bool = true, token: String? = nil) async throws {
+        var config = HostHTTPServer.OverlayListenerConfig()
+        config.enabled = enabled
+        config.bindIPv4 = bindIPv4
+        config.port = port
+        config.token = token ?? secret
+        config.selfIPv4s = selfIPv4s
+        try await server.configureOverlay(config, peerIPv4s: peers)
+    }
+
+    private func request(
+        _ path: String = "/",
+        method: String = "GET",
+        headers: [String: String] = [:],
+        body: Data = Data()
+    ) throws -> WireResponse {
+        // Connect to the alias the overlay listener is bound to, so the Host default matches it.
+        let client = try TCPClient(host: bindIPv4, port: port)
+        var fields = headers
+        if !fields.keys.contains(where: { $0.lowercased() == "host" }) {
+            fields["Host"] = authority
+        }
+        if !fields.keys.contains(where: { $0.lowercased() == "content-length" }) {
+            fields["Content-Length"] = String(body.count)
+        }
+        try client.write("\(method) \(path) HTTP/1.1\r\n" + fields.map { "\($0.key): \($0.value)\r\n" }.joined() + "\r\n")
+        try client.write(body)
+        return try client.response(head: method == "HEAD")
+    }
+
+    private func withCookie() throws -> WireResponse {
+        let bootstrap = try request("/t/\(secret)")
+        XCTAssertEqual(bootstrap.status, 302)
+        let cookie = try XCTUnwrap(bootstrap.headers["set-cookie"])
+        XCTAssertTrue(cookie.contains("tr_direct=\(secret)"))
+        XCTAssertTrue(cookie.contains("HttpOnly"))
+        return try request("/api/state", headers: ["Cookie": "tr_direct=\(secret)"])
+    }
+
+    // MARK: - Peer discovery probes
+
+    func testOverlayIdentityProbeNeedsNoPasscodeButStaysPeerGated() async throws {
+        try await configureOverlay(peers: [peerIP], selfIPv4s: [selfIP])
+        let probe = try request("/api/device")
+        XCTAssertEqual(probe.status, 200)
+        XCTAssertEqual(probe.json["service"] as? String, "tailremote")
+        XCTAssertNotNil(probe.json["lan"], "the WoL LAN cache is filled from this probe")
+        XCTAssertEqual(probe.json["overlay"] as? Bool, true)
+
+        let state = try request("/api/control-state")
+        XCTAssertEqual(state.status, 200)
+
+        // A host that is not a current peer cannot enumerate devices this way.
+        try await configureOverlay(peers: ["10.126.126.44"], selfIPv4s: [selfIP])
+        XCTAssertEqual(try request("/api/device").status, 403)
+    }
+
+    func testMutatingControlStateStillRequiresThePasscode() async throws {
+        try await configureOverlay(peers: [peerIP], selfIPv4s: [selfIP])
+        let unauthenticated = try request("/api/control-state", method: "POST",
+                                         headers: ["Origin": origin], body: Data("{}".utf8))
+        XCTAssertEqual(unauthenticated.status, 401)
+        let authenticated = try request("/api/control-state", method: "POST",
+                                        headers: ["Origin": origin, "Cookie": "tr_direct=\(secret)"],
+                                        body: Data("{}".utf8))
+        XCTAssertEqual(authenticated.status, 200)
+    }
+
+    // MARK: - Peer gate
+
+    func testOverlayPeerWithTokenIsAcceptedAndTaggedAsOverlay() async throws {
+        try await configureOverlay(peers: [peerIP], selfIPv4s: [selfIP])
+        let accepted = try withCookie()
+        XCTAssertEqual(accepted.status, 200)
+        XCTAssertEqual(accepted.json["overlay"] as? Bool, true)
+        XCTAssertEqual(accepted.json["direct"] as? Bool, false)
+        XCTAssertEqual(accepted.json["local"] as? Bool, false)
+        XCTAssertEqual(accepted.json["clientIP"] as? String, peerIP)
+        XCTAssertEqual(accepted.json["host"] as? String, authority)
+        XCTAssertEqual(accepted.json["token"] as? String, secret)
+    }
+
+    func testQueryTokenBootstrapAuthenticatesOverlaySession() async throws {
+        try await configureOverlay(peers: [peerIP], selfIPv4s: [selfIP])
+        let page = try request("/?token=\(secret)")
+        XCTAssertEqual(page.status, 200)
+        XCTAssertEqual(page.headers["set-cookie"]?.contains("tr_direct=\(secret)"), true)
+        XCTAssertEqual(page.headers["referrer-policy"], "no-referrer")
+        let body = String(decoding: page.body, as: UTF8.self)
+        XCTAssertTrue(body.contains("window.__trInitialStatus"), "an authenticated overlay page embeds status")
+    }
+
+    func testLowercaseShortTokenStillMatchesOverlayPasscode() async throws {
+        try await configureOverlay(peers: [peerIP], selfIPv4s: [selfIP])
+        let bootstrap = try request("/t/abc123")
+        XCTAssertEqual(bootstrap.status, 302)
+        XCTAssertEqual(bootstrap.headers["set-cookie"]?.contains("tr_direct=\(secret)"), true)
+    }
+
+    func testNonPeerSourceAddressIsRejected() async throws {
+        try await configureOverlay(peers: ["10.126.126.9"], selfIPv4s: [selfIP])
+        let denied = try request("/?token=\(secret)")
+        XCTAssertEqual(denied.status, 403)
+        XCTAssertTrue(denied.json["error"] as? String == "This device is not an EasyTier peer of this host.")
+    }
+
+    func testPeerSetIsLiveWithoutRebinding() async throws {
+        try await configureOverlay(peers: ["10.126.126.9"], selfIPv4s: [selfIP])
+        XCTAssertEqual(try request("/?token=\(secret)").status, 403)
+        await server.updateOverlayPeers([peerIP])
+        XCTAssertEqual(try request("/?token=\(secret)").status, 200)
+    }
+
+    func testOwnVirtualAddressIsRejectedAsSameDevice() async throws {
+        try await configureOverlay(peers: [peerIP], selfIPv4s: [peerIP])
+        let sameDevice = try request("/")
+        XCTAssertEqual(sameDevice.status, 409)
+        XCTAssertTrue((sameDevice.json["error"] as? String)?.contains("own Mac") == true)
+    }
+
+    // MARK: - Authority and header guards
+
+    func testWrongHostHeaderIsRejected() async throws {
+        try await configureOverlay(peers: [peerIP], selfIPv4s: [selfIP])
+        for host in ["evil.example:7443", "127.0.0.1:\(port)", "\(bindIPv4):9999", ""] {
+            let denied = try request("/?token=\(secret)", headers: ["Host": host])
+            XCTAssertEqual(denied.status, 403, "Host: \(host)")
+        }
+    }
+
+    func testForwardingHeadersAreRejectedOnOverlayListener() async throws {
+        try await configureOverlay(peers: [peerIP], selfIPv4s: [selfIP])
+        XCTAssertEqual(try request("/?token=\(secret)", headers: ["X-Forwarded-For": "10.126.126.9"]).status, 403)
+        XCTAssertEqual(try request("/?token=\(secret)", headers: ["X-Forwarded-Proto": "https"]).status, 403)
+    }
+
+    func testMissingTokenKeepsStaticPageButGatesAPI() async throws {
+        try await configureOverlay(peers: [peerIP], selfIPv4s: [selfIP])
+        let page = try request("/")
+        XCTAssertEqual(page.status, 200)
+        let gated = try request("/api/state")
+        XCTAssertEqual(gated.status, 401)
+        XCTAssertEqual(gated.json["authRequired"] as? Bool, true)
+        let auth = try request("/api/auth", method: "POST",
+                              headers: ["Origin": origin],
+                              body: Data("{\"token\":\"\(secret)\"}".utf8))
+        XCTAssertEqual(auth.status, 200)
+        XCTAssertEqual(auth.headers["set-cookie"]?.contains("tr_direct=\(secret)"), true)
+    }
+
+    func testOriginMismatchRejectedOnMutatingOverlayRequests() async throws {
+        try await configureOverlay(peers: [peerIP], selfIPv4s: [selfIP])
+        let cookie = ["Cookie": "tr_direct=\(secret)"]
+        var wrongOrigin = cookie
+        wrongOrigin["Origin"] = "http://attacker.test"
+        XCTAssertEqual(try request("/api/offer", method: "POST", headers: wrongOrigin, body: Data("{}".utf8)).status, 403)
+        XCTAssertEqual(try request("/api/offer", method: "POST", headers: cookie, body: Data("{}".utf8)).status, 403,
+                       "a missing Origin on a mutating request is rejected too")
+        var goodOrigin = cookie
+        goodOrigin["Origin"] = origin
+        XCTAssertEqual(try request("/api/offer", method: "POST", headers: goodOrigin, body: Data("{}".utf8)).status, 200)
+        var upperOrigin = cookie
+        upperOrigin["Origin"] = origin.uppercased()
+        XCTAssertEqual(try request("/api/offer", method: "POST", headers: upperOrigin, body: Data("{}".utf8)).status, 200,
+                       "Origin comparison stays case-insensitive")
+    }
+
+    func testDisabledOverlayListenerReleasesItsSocket() async throws {
+        try await configureOverlay(peers: [peerIP], selfIPv4s: [selfIP])
+        XCTAssertEqual(try request("/?token=\(secret)").status, 200)
+        try await configureOverlay(peers: [peerIP], selfIPv4s: [selfIP], enabled: false)
+        let bound = await server.overlayListeningPort()
+        XCTAssertNil(bound, "a disabled overlay listener must not hold a socket")
+        XCTAssertThrowsError(try request("/?token=\(secret)"))
+    }
+
+    func testWrongTokenIsRateLimitedPerSourceAddress() async throws {
+        try await configureOverlay(peers: [peerIP], selfIPv4s: [selfIP])
+        for _ in 0..<HostHTTPServer.authMaxFailures {
+            XCTAssertEqual(try request("/t/WONG9").status, 302)
+        }
+        let limited = try request("/api/state", headers: ["Cookie": "tr_direct=WONG9"])
+        XCTAssertEqual(limited.status, 429)
+        XCTAssertNotNil(limited.headers["retry-after"])
+    }
+
+    // MARK: - Direct listener stays independent
+
+    func testOverlayListenerDoesNotChangeDirectListenerRules() async throws {
+        try await configureOverlay(peers: [peerIP], selfIPv4s: [selfIP])
+        try await server.configureDirect(DirectNetworkConfig(enabled: false, port: port, token: secret))
+        // The overlay session token never authenticates as a Direct session and vice versa:
+        // only the overlay listener is live here, and it reports overlay == true.
+        let accepted = try withCookie()
+        XCTAssertEqual(accepted.json["overlay"] as? Bool, true)
+        XCTAssertEqual(accepted.json["direct"] as? Bool, false)
+    }
+
+    // MARK: - Link shape
+
+    func testOverlayShareURLGoldenSample() {
+        XCTAssertEqual(
+            DirectNetwork.shareURL(ip: "10.126.126.21", port: EasyTierConfig.remotePort, token: "ABC123"),
+            "http://10.126.126.21:7443/t/ABC123"
+        )
+        XCTAssertEqual(
+            DirectNetwork.qrURL(ip: "10.126.126.21", port: EasyTierConfig.remotePort, token: "ABC123"),
+            "HTTP://10.126.126.21:7443/T/ABC123"
+        )
+        XCTAssertEqual(
+            DirectNetwork.baseURL(ip: "10.126.126.21", port: EasyTierConfig.remotePort),
+            "http://10.126.126.21:7443"
+        )
+    }
+}

@@ -77,6 +77,7 @@ final class StatusBadgeAppearanceTests: XCTestCase {
             directError: nil,
             directCopied: false,
             shareTab: .direct,
+            easyTier: HubViewModel.EasyTierState(),
             aiCopiedTarget: nil,
             updaterState: .idle,
             appVersion: "2.2.0"
@@ -91,7 +92,7 @@ final class StatusBadgeAppearanceTests: XCTestCase {
 
         let model = HubViewModel(
             host: HostController(),
-            onSyncTailnet: { $0() },
+            onSyncOverlay: { $0() },
             onOpenPeer: { _ in },
             onPeersUpdated: { _ in },
             readRecent: { [:] }

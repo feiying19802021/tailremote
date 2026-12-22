@@ -71,7 +71,14 @@ final class DirectSameDeviceTests: XCTestCase {
         let host = HostController()
         let token = "A3K9M7"
         host.directConfig = DirectNetworkConfig(enabled: true, port: 7444, token: token)
-        host.access = TSAccess(url: URL(string: "https://mac.ts.net:7443")!, addresses: ["100.64.0.10"], peers: [])
+        host.access = EasyTierAccess(
+            hostname: "mac",
+            url: URL(string: "http://10.126.126.10:7443")!,
+            addresses: ["10.126.126.10"],
+            peers: [EasyTierAccess.Peer(id: 4242, hostname: "laptop", ipv4: "10.126.126.9", ipv6: nil, cost: 1,
+                                       online: true, latMs: nil, lossRate: nil, tunnelProto: nil, natType: nil,
+                                       version: "2.6.4", proxyCIDRs: [], nextHopHostname: nil)]
+        )
 
         // Direct requests from loopback/local forwarders or LAN IPs must not be treated as sameDevice.
         var directPeerIPs = ["127.0.0.1", "127.0.0.2", "::1", "::ffff:127.0.0.1", "::ffff:127.0.0.2", "203.0.113.5"]
@@ -125,34 +132,51 @@ final class DirectSameDeviceTests: XCTestCase {
         ))
         XCTAssertEqual(localOffer.status, 409)
 
-        // Tailscale requests retain self-vs-remote classification.
-        let tsSelf = await host.handle(HostRequest(
+        // Overlay requests keep self-vs-remote classification against the virtual addresses.
+        let overlaySelf = await host.handle(HostRequest(
             method: "GET", path: "/api/status", body: Data(),
             local: false, direct: false, directToken: nil,
-            clientIP: "100.64.0.10", hostHeader: "mac.ts.net:7443"
+            clientIP: "10.126.126.10", hostHeader: "10.126.126.10:7443", overlay: true
         ))
-        XCTAssertEqual(try parseJSON(tsSelf.body)["sameDevice"] as? Bool, true)
+        XCTAssertEqual(try parseJSON(overlaySelf.body)["sameDevice"] as? Bool, true)
 
-        let tsSelfOffer = await host.handle(HostRequest(
+        let overlaySelfOffer = await host.handle(HostRequest(
             method: "POST", path: "/api/offer", body: Data("{}".utf8),
             local: false, direct: false, directToken: nil,
-            clientIP: "100.64.0.10", hostHeader: "mac.ts.net:7443"
+            clientIP: "10.126.126.10", hostHeader: "10.126.126.10:7443", overlay: true
         ))
-        XCTAssertEqual(tsSelfOffer.status, 409)
+        XCTAssertEqual(overlaySelfOffer.status, 409)
 
-        let tsRemote = await host.handle(HostRequest(
+        let overlayRemote = await host.handle(HostRequest(
             method: "GET", path: "/api/status", body: Data(),
             local: false, direct: false, directToken: nil,
-            clientIP: "100.64.0.99", hostHeader: "mac.ts.net:7443"
+            clientIP: "10.126.126.9", hostHeader: "10.126.126.10:7443", overlay: true
         ))
-        XCTAssertEqual(try parseJSON(tsRemote.body)["sameDevice"] as? Bool, false)
+        XCTAssertEqual(try parseJSON(overlayRemote.body)["sameDevice"] as? Bool, false)
 
-        let tsRemoteOffer = await host.handle(HostRequest(
+        let overlayRemoteOffer = await host.handle(HostRequest(
             method: "POST", path: "/api/offer", body: Data("{}".utf8),
             local: false, direct: false, directToken: nil,
-            clientIP: "100.64.0.99", hostHeader: "mac.ts.net:7443"
+            clientIP: "10.126.126.9", hostHeader: "10.126.126.10:7443", overlay: true
         ))
-        XCTAssertEqual(tsRemoteOffer.status, 400)
+        XCTAssertEqual(overlayRemoteOffer.status, 400,
+                       "overlay offer must pass the same-device guard to payload validation")
+
+        // /api/wake stays on the overlay and the local management path, never on Direct.
+        let wakeBody = Data("{\"mac\":\"aa:bb:cc:dd:ee:ff\"}".utf8)
+        let overlayWake = await host.handle(HostRequest(
+            method: "POST", path: "/api/wake", body: wakeBody,
+            local: false, direct: false, directToken: nil,
+            clientIP: "10.126.126.9", hostHeader: "10.126.126.10:7443", overlay: true
+        ))
+        XCTAssertNotEqual(overlayWake.status, 403, "overlay sessions may wake peers")
+
+        let directWake = await host.handle(HostRequest(
+            method: "POST", path: "/api/wake", body: wakeBody,
+            local: false, direct: true, directToken: token,
+            clientIP: "203.0.113.5", hostHeader: "192.168.1.10:7444"
+        ))
+        XCTAssertEqual(directWake.status, 403, "Direct sessions must not wake peers")
     }
 
     func testTCPDirectServerAllowsLocalForwarderWhileEnforcingAuthAndLocalSelf() async throws {

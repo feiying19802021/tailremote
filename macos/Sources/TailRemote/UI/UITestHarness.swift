@@ -85,6 +85,24 @@ enum UITestHarness {
         ]
     }
 
+    /// Overlay fixture: this node on 10.126.126.21 with the shared passcode already issued.
+    private static func makeEasyTier(running: Bool = true) -> HubViewModel.EasyTierState {
+        var state = HubViewModel.EasyTierState()
+        state.enabled = true
+        state.running = running
+        state.mode = .manual
+        state.peers = ["tcp://10.0.0.9:11010", "10.0.0.8:11010"]
+        state.networkName = "smoke-net"
+        state.hasNetworkSecret = true
+        state.derivedVirtualIPv4 = "10.126.126.21"
+        state.subnet = EasyTierConfig.defaultSubnet
+        state.addresses = running ? ["10.126.126.21"] : []
+        state.nodeHostname = "smoke-mac"
+        state.peerCount = running ? 2 : 0
+        state.shareToken = "ABC123"
+        return state
+    }
+
     static func run(delegate: AppDelegate, args: [String]) {
         let savedLang = AppLanguage.shared.overrideCode
 
@@ -153,8 +171,9 @@ enum UITestHarness {
         model.performBatch {
             model.screenRecording = true
             model.accessibility = true
-            model.remoteURL = "https://smoke-mac.ts.net:7443"
+            model.remoteURL = "http://10.126.126.21:7443"
             model.networkError = nil
+            model.easyTierState = makeEasyTier()
             model.directEnabled = true
             model.directToken = "0123456789abcdef0123456789abcdef"
             model.directInterfaces = ifaces
@@ -197,9 +216,9 @@ enum UITestHarness {
         pump(0.02)
         check(vc.directCard.portPill.accessibilityPerformPress(), "smoke-disabled-popover-close")
 
-        check(vc.tailscaleTabBtn.control.accessibilityPerformPress(), "smoke-tab-ts")
+        check(vc.easyTierTabBtn.control.accessibilityPerformPress(), "smoke-tab-et")
         win.layoutIfNeeded()
-        check(model.shareTab == .tailscale && !vc.tailscaleCard.view.isHidden, "smoke-tab-ts-state")
+        check(model.shareTab == .easytier && !vc.easyTierCard.view.isHidden, "smoke-tab-et-state")
 
         let prevConnections = model.connections
         model.connections = 1
@@ -361,10 +380,10 @@ enum UITestHarness {
                 if !ready { popoverOpen = false }
             case 3:
                 if isOpen && model.screenRecording && model.accessibility {
-                    let toTailscale = (nextRand(&state) & 1) == 0
-                    let btn = toTailscale ? vc.tailscaleTabBtn.control : vc.directTabBtn.control
+                    let toEasyTier = (nextRand(&state) & 1) == 0
+                    let btn = toEasyTier ? vc.easyTierTabBtn.control : vc.directTabBtn.control
                     _ = btn.accessibilityPerformPress()
-                    if toTailscale { popoverOpen = false }
+                    if toEasyTier { popoverOpen = false }
                 }
             case 4:
                 let on = (nextRand(&state) & 1) == 1
@@ -394,8 +413,9 @@ enum UITestHarness {
                 let online = (nextRand(&state) & 1) == 1
                 let conns = online ? Int(nextRand(&state) % 3) : 0
                 model.performBatch {
-                    model.remoteURL = online ? "https://fuzz.ts.net:7443" : nil
-                    model.networkError = online ? nil : "HTTPS required"
+                    model.remoteURL = online ? "http://10.126.126.21:7443" : nil
+                    model.networkError = online ? nil : "EasyTier has no virtual address"
+                    model.easyTierState = makeEasyTier(running: online)
                     model.connections = conns
                 }
             case 8:

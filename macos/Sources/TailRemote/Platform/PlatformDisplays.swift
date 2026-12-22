@@ -440,5 +440,12 @@ private extension NSScreen {
 struct PlatformError: LocalizedError {
     var errorDescription: String?
     var status: Int
-    init(_ message: String, status: Int = 500) { errorDescription = message; self.status = status }
+    /// Stable machine-readable error code surfaced in the JSON body as `code`
+    /// (mirrors the Windows host, e.g. "wake-relay-unavailable").
+    var code: String?
+    init(_ message: String, status: Int = 500, code: String? = nil) {
+        errorDescription = message
+        self.status = status
+        self.code = code
+    }
 }

@@ -44,6 +44,7 @@ final class HostHTTPServerTests: XCTestCase {
             try .json([
                 "method": request.method, "path": request.path, "size": request.body.count,
                 "sha256": digest(request.body), "local": request.local, "direct": request.direct,
+                "overlay": request.overlay,
                 "clientIP": request.clientIP ?? "", "host": request.hostHeader ?? "",
                 "token": request.directToken ?? ""
             ])
@@ -61,7 +62,7 @@ final class HostHTTPServerTests: XCTestCase {
             }
         }, downloadLookup: { token in
             token == "known" ? (download, "文件 café.png") : nil
-        }, tailscaleProxyVerifier: { _, _, _ in true })
+        })
         let instance = server!
         task = Task { try await instance.run() }
         try await instance.waitUntilListening()
@@ -353,23 +354,26 @@ final class HostHTTPServerTests: XCTestCase {
         XCTAssertEqual(try client.response().status, 404)
     }
 
-    func testLoopbackHostOriginAndFunnelSecurity() async throws {
-        await server.setRemoteURL(URL(string: "https://host.tailnet.test:7443"))
-        XCTAssertEqual(try request(headers: ["Tailscale-Funnel-Request": "true"]).status, 403)
-        XCTAssertEqual(try request(headers: ["Host": "unknown.test"]).status, 403)
-        XCTAssertEqual(try request(headers: ["Host": "unknown.test", "X-Forwarded-For": "100.64.0.9"]).status, 403)
-        XCTAssertEqual(try request(headers: ["Host": "host.tailnet.test:7443"]).status, 403)
-        let accepted = try request("/api/state", headers: ["host": "host.tailnet.test:7443", "x-forwarded-for": "100.64.0.9"])
+    func testLoopbackHostOriginAndForwardingGuards() async throws {
+        // The loopback listener only serves the local management client: no forwarding headers,
+        // no foreign authority, and the per-run secret is mandatory.
+        let noHost = try request(headers: ["Host": ""])
+        XCTAssertEqual(noHost.status, 403)
+        let foreign = try request(headers: ["Host": "unknown.test", LocalKeyStore.headerName: server.localKey])
+        XCTAssertEqual(foreign.status, 403)
+        let forwarded = try request(headers: [
+            "Host": "127.0.0.1:\(port)", "X-Forwarded-For": "10.126.126.9", LocalKeyStore.headerName: server.localKey
+        ])
+        XCTAssertEqual(forwarded.status, 403)
+        let unkeyed = try request(headers: ["Host": "127.0.0.1:\(port)"])
+        XCTAssertEqual(unkeyed.status, 403)
+
+        let accepted = try request("/api/state")
         XCTAssertEqual(accepted.status, 200)
-        XCTAssertEqual(accepted.json["clientIP"] as? String, "100.64.0.9")
-        XCTAssertEqual(accepted.json["local"] as? Bool, false)
-        XCTAssertEqual(try request("/api/offer", method: "POST", headers: [
-            "Host": "host.tailnet.test:7443", "X-Forwarded-For": "100.64.0.9",
-            "Origin": "https://host.tailnet.test:7443"
-        ]).status, 200)
-        XCTAssertEqual(try request("/api/offer", method: "POST", headers: [
-            "Host": "host.tailnet.test:7443", "X-Forwarded-For": "100.64.0.9"
-        ]).status, 403)
+        XCTAssertEqual(accepted.json["local"] as? Bool, true)
+        XCTAssertEqual(accepted.json["overlay"] as? Bool, false)
+        XCTAssertEqual(accepted.json["clientIP"] as? String, "127.0.0.1")
+
         for badOrigin in [[:], ["Origin": "http://attacker.test"]] {
             XCTAssertEqual(try request("/api/offer", method: "POST", headers: badOrigin).status, 403)
             XCTAssertEqual(try request("/api/files/upload", method: "POST", headers: badOrigin).status, 403)
@@ -380,77 +384,38 @@ final class HostHTTPServerTests: XCTestCase {
         XCTAssertEqual(try client.response().status, 403)
     }
 
-    func testLoopbackTailscaleProxyPeerVerificationRejectsLocalProcessAndAcceptsVerifiedProxy() async throws {
+    func testLocalListenerRejectsSpoofedOverlayAndForeignAuthority() async throws {
         let webRoot = root.appendingPathComponent("Web")
         let strictServer = HostHTTPServer(
             webRoot: webRoot, port: 0,
-            handler: { try .json(["path": $0.path, "local": $0.local, "clientIP": $0.clientIP ?? ""]) },
+            handler: { try .json(["path": $0.path, "local": $0.local, "overlay": $0.overlay, "clientIP": $0.clientIP ?? ""]) },
             createUpload: { _, _, _, _, _, _ in throw SocketFailure("unused") },
             downloadLookup: { _ in nil }
         )
         let strictTask = Task { try await strictServer.run() }
         defer { strictTask.cancel() }
         try await strictServer.waitUntilListening()
-        let strictBoundPort = await strictServer.listeningPort
-        let strictPort = try XCTUnwrap(strictBoundPort)
-        await strictServer.setRemoteURL(URL(string: "https://host.tailnet.test:7443"))
+        let strictPort = try XCTUnwrap(await strictServer.listeningPort)
 
+        // Nothing that looks like a forwarded overlay request is accepted on the local listener.
         let forgedGet = try request("/api/state", headers: [
-            "Host": "host.tailnet.test:7443",
-            "X-Forwarded-For": "100.64.0.9"
+            "Host": "10.126.126.21:7443", "X-Forwarded-For": "10.126.126.9"
         ], on: strictPort)
         XCTAssertEqual(forgedGet.status, 403)
 
         let forgedPost = try request("/api/offer", method: "POST", headers: [
-            "Host": "host.tailnet.test:7443",
-            "X-Forwarded-For": "100.64.0.9",
-            "Origin": "https://host.tailnet.test:7443"
+            "Host": "10.126.126.21:7443", "X-Forwarded-For": "10.126.126.9",
+            "Origin": "http://10.126.126.21:7443"
         ], on: strictPort)
         XCTAssertEqual(forgedPost.status, 403)
 
         let directLocal = try request("/api/state", headers: [LocalKeyStore.headerName: strictServer.localKey], on: strictPort)
         XCTAssertEqual(directLocal.status, 200)
         XCTAssertEqual(directLocal.json["local"] as? Bool, true)
+        XCTAssertEqual(directLocal.json["clientIP"] as? String, "127.0.0.1")
 
         await strictServer.stop()
         _ = await strictTask.result
-
-        let lock = NSLock()
-        var observed: (String, UInt16, UInt16)?
-        let verifiedServer = HostHTTPServer(
-            webRoot: webRoot, port: 0,
-            handler: { try .json(["path": $0.path, "local": $0.local, "clientIP": $0.clientIP ?? ""]) },
-            createUpload: { _, _, _, _, _, _ in throw SocketFailure("unused") },
-            downloadLookup: { _ in nil },
-            tailscaleProxyVerifier: { clientIP, clientPort, serverPort in
-                lock.lock(); observed = (clientIP, clientPort, serverPort); lock.unlock()
-                return true
-            }
-        )
-        let verifiedTask = Task { try await verifiedServer.run() }
-        defer { verifiedTask.cancel() }
-        try await verifiedServer.waitUntilListening()
-        let verifiedBoundPort = await verifiedServer.listeningPort
-        let verifiedPort = try XCTUnwrap(verifiedBoundPort)
-        await verifiedServer.setRemoteURL(URL(string: "https://host.tailnet.test:7443"))
-
-        let ok = try request("/api/state", headers: [
-            "Host": "host.tailnet.test:7443",
-            "X-Forwarded-For": "100.64.0.9"
-        ], on: verifiedPort)
-        XCTAssertEqual(ok.status, 200)
-        XCTAssertEqual(ok.json["local"] as? Bool, false)
-        XCTAssertEqual(ok.json["clientIP"] as? String, "100.64.0.9")
-
-        lock.lock()
-        let captured = observed
-        lock.unlock()
-        XCTAssertEqual(captured?.0, "127.0.0.1")
-        XCTAssertGreaterThan(captured?.1 ?? 0, 0)
-        XCTAssertEqual(captured?.2, verifiedPort)
-
-        await verifiedServer.stop()
-        _ = await verifiedTask.result
     }
 
     func testDirectCookieBootstrapAuthenticationAndSpoofedForwarding() async throws {
@@ -473,7 +438,13 @@ final class HostHTTPServerTests: XCTestCase {
         XCTAssertEqual(authenticated.json["local"] as? Bool, false)
         XCTAssertEqual(authenticated.json["clientIP"] as? String, "127.0.0.1")
         XCTAssertEqual(authenticated.json["token"] as? String, secret)
-        XCTAssertEqual(try request(headers: ["Tailscale-Funnel-Request": "true"], on: directPort).status, 403)
+        let spoofedProxy = try request("/api/state", headers: [
+            "cookie": "tr_direct=\(secret)", "x-forwarded-proto": "https", "x-real-ip": "10.126.126.9"
+        ], on: directPort)
+        XCTAssertEqual(spoofedProxy.status, 200)
+        XCTAssertEqual(spoofedProxy.json["clientIP"] as? String, "127.0.0.1",
+                       "proxy markers must never change the observed source address")
+        XCTAssertEqual(spoofedProxy.json["overlay"] as? Bool, false)
         let directOrigin = "http://127.0.0.1:\(directPort)"
         for headers in [["Cookie": "tr_direct=\(secret)"], ["Cookie": "tr_direct=\(secret)", "Origin": "http://wrong.test"]] {
             XCTAssertEqual(try request("/api/offer", method: "POST", headers: headers, on: directPort).status, 403)

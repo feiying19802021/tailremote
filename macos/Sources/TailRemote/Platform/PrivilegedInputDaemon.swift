@@ -383,6 +383,9 @@ enum PrivilegedInputDaemon {
 
     static func run() -> Never {
         signal(SIGPIPE, SIG_IGN)
+        // Reclaim any easytier-core orphaned by a previous daemon generation before anything else,
+        // so the service switch is authoritative from the first control request onward.
+        EasyTierSupervisor.shared.terminateStrays()
         let dir = PrivilegedDaemonService.socketDirectory
         mkdir(dir, 0o755)
         chmod(dir, 0o755)

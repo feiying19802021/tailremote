@@ -408,6 +408,28 @@ enum EasyTierSupervisor {
         return refreshed
     }
 
+    /// PIDs of running TailRemote-managed easytier-core executables (matched by executable path),
+    /// optionally excluding one PID. Used to reclaim nodes orphaned by a previous daemon generation.
+    static func easyTierCorePIDs(excluding pid: Int32?) -> [Int32] {
+        let target = EasyTierDaemon.coreExecutable
+        var needed = proc_listpids(UInt32(PROC_ALL_PIDS), 0, nil, 0)
+        guard needed > 0 else { return [] }
+        let capacity = Int(needed) / MemoryLayout<pid_t>.stride + 16
+        var buffer = [pid_t](repeating: 0, count: capacity)
+        needed = proc_listpids(UInt32(PROC_ALL_PIDS), 0, &buffer,
+                               pid_t(capacity * MemoryLayout<pid_t>.stride))
+        let count = min(Int(needed) / MemoryLayout<pid_t>.stride, capacity)
+        var result: [Int32] = []
+        for index in 0..<count {
+            let candidate = buffer[index]
+            if candidate <= 0 || (pid.map { $0 == candidate } ?? false) { continue }
+            var path = [CChar](repeating: 0, count: Int(PATH_MAX))
+            let length = proc_pidpath(candidate, &path, UInt32(path.count))
+            if length > 0, String(cString: path) == target { result.append(candidate) }
+        }
+        return result
+    }
+
     final class Supervisor: @unchecked Sendable {
         static let maxBackoff: TimeInterval = 30
         static let baseBackoff: TimeInterval = 1
@@ -429,6 +451,27 @@ enum EasyTierSupervisor {
         private var restartTask: Task<Void, Never>?
 
         private(set) var cachedExecutable: String?
+
+        /// Terminate easytier-core processes this supervisor does not own. When the daemon restarts,
+        /// the node its predecessor spawned is re-parented to launchd and keeps the mesh up, but the
+        /// new daemon's `process` reference is nil - so stop()/start() alone would never see it and
+        /// the service switch would appear dead. Reconciling by executable path makes the switch
+        /// authoritative again. SIGTERM first, SIGKILL after the grace period.
+        func terminateStrays() {
+            lock.lock()
+            let tracked = process?.processIdentifier
+            lock.unlock()
+            let strays = EasyTierSupervisor.easyTierCorePIDs(excluding: tracked)
+            guard !strays.isEmpty else { return }
+            NSLog("TailRemote daemon: reclaiming %d orphaned easytier-core process(es)", strays.count)
+            let grace = Self.terminateGracePeriod
+            for pid in strays { kill(pid, SIGTERM) }
+            DispatchQueue.global().asyncAfter(deadline: .now() + grace) {
+                for pid in EasyTierSupervisor.easyTierCorePIDs(excluding: tracked) {
+                    kill(pid, SIGKILL)
+                }
+            }
+        }
 
         /// Binary hygiene for the privileged child: root ownership, no group/world write, trusted
         /// parents, a `--version` probe, and a cached path that is invalidated on failure.
@@ -542,6 +585,9 @@ enum EasyTierSupervisor {
             // Keep the root-owned copy current before deciding anything: an updated app may have
             // shipped updated binaries while the requested argv stayed identical.
             let refreshed = EasyTierSupervisor.syncInstalledCopy()
+            // Reclaim any node orphaned by a previous daemon generation so the fresh launch owns the
+            // listener/rpc ports (the backoff retries if an orphan is still exiting).
+            terminateStrays()
             lock.lock()
             childEnvironment = environment
             if args.isEmpty {
@@ -610,6 +656,9 @@ enum EasyTierSupervisor {
             if let runningProcess, runningProcess.isRunning {
                 terminate(runningProcess)
             }
+            // Also stop any node orphaned by a previous daemon generation: "off" must bring the mesh
+            // down even when the current daemon never spawned it.
+            terminateStrays()
             return State(running: false, pid: -1, fingerprint: fingerprintLocked(), restarts: restarts, lastError: nil)
         }
 

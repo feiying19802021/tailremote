@@ -233,10 +233,11 @@ final class HubViewController: NSViewController {
     private func bindCallbacks() {
         easyTierCard.onCopyLink = { [weak self] in self?.model.copyEasyTierURL() }
         easyTierCard.onCopyErrorForAI = { [weak self] in self?.model.copyTroubleshootingForAI(.easytier) }
-        easyTierCard.onToggleEnabled = { [weak self] enabled in self?.model.setEasyTierEnabled(enabled) }
-        easyTierCard.onApplyDraft = { [weak self] draft, done in
-            guard let self else { done(nil); return }
-            self.model.updateEasyTier({ config in draft.applying(to: &config) }, completion: done)
+        easyTierCard.onToggleEnabled = { [weak self] enabled, address in
+            self?.model.setEasyTierConfig(enabled: enabled, configServerURL: address)
+        }
+        easyTierCard.onCommitAddress = { [weak self] address in
+            self?.model.commitEasyTierAddress(address)
         }
 
         directCard.onToggleEnabled = { [weak self] in self?.model.setDirectEnabled($0) }

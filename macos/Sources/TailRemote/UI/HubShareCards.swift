@@ -313,41 +313,8 @@ final class PortEditorViewController: NSViewController {
 
 // MARK: - EasyTier Share Card
 
-/// Editable draft of the EasyTier settings shown by `EasyTierShareCard`.
-struct EasyTierDraft {
-    var mode: EasyTierMode = .manual
-    var configServerURL = ""
-    var peersText = ""
-    var networkName = ""
-    /// nil keeps the stored secret untouched.
-    var networkSecret: String?
-    var virtualIPv4 = ""
-    var subnet = EasyTierConfig.defaultSubnet
-    var hostname = ""
-    var mtuText = ""
-
-    static func peers(from text: String) -> [String] {
-        text.split(whereSeparator: { $0 == "\n" || $0 == "," })
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-    }
-
-    func applying(to config: inout EasyTierConfig) {
-        config.mode = mode
-        config.configServerURL = configServerURL
-        config.peers = EasyTierDraft.peers(from: peersText)
-        config.networkName = networkName
-        if let networkSecret { config.networkSecret = networkSecret }
-        config.virtualIPv4 = virtualIPv4
-        config.subnet = subnet
-        config.hostname = hostname
-        let mtu = mtuText.trimmingCharacters(in: .whitespacesAndNewlines)
-        config.mtu = mtu.isEmpty ? nil : Int(mtu)
-    }
-}
-
 @MainActor
-final class EasyTierShareCard {
+final class EasyTierShareCard: NSObject {
     let view = NSView()
     var onCopyLink: (() -> Void)? {
         get { copyButton.onClick }
@@ -357,36 +324,29 @@ final class EasyTierShareCard {
         get { aiCopyButton.onClick }
         set { aiCopyButton.onClick = newValue }
     }
-    var onToggleEnabled: ((Bool) -> Void)?
-    var onApplyDraft: ((EasyTierDraft, @escaping @MainActor (String?) -> Void) -> Void)?
+    /// The service switch is the only control: turning it on commits the address shown in the field
+    /// (config-server mode) and starts the node; turning it off stops the node.
+    var onToggleEnabled: ((Bool, String) -> Void)?
+    /// Committed when the address field loses focus while the service is off, so an edit survives
+    /// the next state refresh instead of being clobbered by the stored value.
+    var onCommitAddress: ((String) -> Void)?
 
     private let deviceNameLabel = HubTheme.makeLabel("", size: 15, weight: .semibold)
     private let subtitleLabel = HubTheme.makeLabel("", size: 12.5, color: .secondaryLabelColor)
     private let enableSwitch = NSSwitch()
-    private let applyButton = ModernButton(variant: .primary, compact: true)
-    private let powerButton = ModernButton(variant: .secondary, compact: true)
     private let aiCopyButton = ModernButton(variant: .secondary, compact: true, title: AppLanguage.shared.t("ai.copy"))
     private let copyButton = ModernButton(variant: .primary, compact: false)
     private var qrBadge = QRCodeBadge()
 
-    private let modeControl = NSSegmentedControl()
     private let configServerField = NSTextField()
     private let configServerHint = HubTheme.makeLabel("", size: 11, color: .secondaryLabelColor, singleLine: false)
-    private let manualStack = HubTheme.makeStack(orientation: .vertical, alignment: .width, spacing: 8)
-    private let peersView = NSTextView()
-    private let networkNameField = NSTextField()
-    private let networkSecretField = NSSecureTextField()
-    private let virtualIPv4Field = NSTextField()
-    private let subnetField = NSTextField()
-    private let hostnameField = NSTextField()
-    private let mtuField = NSTextField()
     private let statusLabel = HubTheme.makeLabel("", size: 11.5, color: .secondaryLabelColor, singleLine: false)
     private let errorLabel = HubTheme.makeLabel("", size: 11.5, color: .systemOrange, singleLine: false)
 
     private var state = HubViewModel.EasyTierState()
-    private var isApplying = false
 
-    init() {
+    override init() {
+        super.init()
         let iconBadge = IconBadge(
             size: 40,
             cornerRadius: 11,
@@ -409,86 +369,28 @@ final class EasyTierShareCard {
             orientation: .horizontal, alignment: .centerY, spacing: 12
         )
 
-        modeControl.segmentCount = 2
-        modeControl.trackingMode = .selectOne
-        modeControl.selectedSegment = 0
-        modeControl.translatesAutoresizingMaskIntoConstraints = false
-        modeControl.target = self
-        modeControl.action = #selector(modeChanged(_:))
-        modeControl.widthAnchor.constraint(equalToConstant: 280).isActive = true
-
-        for field in [configServerField, networkNameField, networkSecretField, virtualIPv4Field, subnetField, hostnameField, mtuField] {
-            field.translatesAutoresizingMaskIntoConstraints = false
-            field.bezelStyle = .roundedBezel
-            field.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
-            field.lineBreakMode = .byTruncatingTail
-            field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        }
-        configServerField.placeholderString = "udp://10.0.0.5:22020/<token>"
+        configServerField.translatesAutoresizingMaskIntoConstraints = false
+        configServerField.bezelStyle = .roundedBezel
+        configServerField.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        configServerField.lineBreakMode = .byTruncatingTail
+        configServerField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        configServerField.placeholderString = "tcp://host:22020/<token>"
+        configServerField.delegate = self
         configServerHint.stringValue = ""
         configServerHint.preferredMaxLayoutWidth = 380
 
-        let peersScroll = NSScrollView()
-        peersScroll.translatesAutoresizingMaskIntoConstraints = false
-        peersScroll.hasVerticalScroller = true
-        peersScroll.borderType = .bezelBorder
-        peersScroll.drawsBackground = true
-        peersView.minSize = NSSize(width: 0, height: 52)
-        peersView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        peersView.isVerticallyResizable = true
-        peersView.isHorizontallyResizable = false
-        peersView.autoresizingMask = [.width]
-        peersView.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
-        peersView.allowsUndo = true
-        peersView.textContainerInset = NSSize(width: 4, height: 4)
-        peersScroll.documentView = peersView
-        peersScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 58).isActive = true
-
-        applyButton.onClick = { [weak self] in self?.submitDraft() }
-        powerButton.onClick = { [weak self] in
-            guard let self else { return }
-            self.onToggleEnabled?(!self.state.enabled)
-        }
         aiCopyButton.isHidden = true
         copyButton.onClick = { [weak self] in self?.onCopyLink?() }
-
-        let modeRow = HubTheme.makeStack([modeControl], orientation: .horizontal, alignment: .centerY, spacing: 8)
 
         let configStack = HubTheme.makeStack(
             [configServerField, configServerHint],
             orientation: .vertical, alignment: .width, spacing: 4
         )
 
-        let fieldRows: [NSView] = [
-            labeledRow(AppLanguage.shared.t("easytier.networkName"), networkNameField),
-            labeledRow(AppLanguage.shared.t("easytier.networkSecret"), networkSecretField),
-            HubTheme.makeStack(
-                [
-                    labeledRow(AppLanguage.shared.t("easytier.virtualIPv4"), virtualIPv4Field),
-                    labeledRow(AppLanguage.shared.t("easytier.subnet"), subnetField)
-                ],
-                orientation: .horizontal, alignment: .centerY, spacing: 10
-            ),
-            HubTheme.makeStack(
-                [
-                    labeledRow(AppLanguage.shared.t("easytier.hostname"), hostnameField),
-                    labeledRow(AppLanguage.shared.t("easytier.mtu"), mtuField)
-                ],
-                orientation: .horizontal, alignment: .centerY, spacing: 10
-            )
-        ]
-        for row in fieldRows { manualStack.addArrangedSubview(row) }
-        manualStack.addArrangedSubview(HubTheme.makeStack(
-            [labeledRow(AppLanguage.shared.t("easytier.nodes"), peersScroll, fill: true)],
-            orientation: .vertical, alignment: .width, spacing: 4
-        ))
-
         let formStack = HubTheme.makeStack(orientation: .vertical, alignment: .width, spacing: 10)
-        formStack.addArrangedSubview(modeRow)
         formStack.addArrangedSubview(configStack)
-        formStack.addArrangedSubview(manualStack)
         formStack.addArrangedSubview(HubTheme.makeStack(
-            [applyButton, powerButton, HubTheme.makeSpacer(minWidth: 8), copyButton],
+            [HubTheme.makeSpacer(minWidth: 8), copyButton],
             orientation: .horizontal, alignment: .centerY, spacing: 8
         ))
         formStack.addArrangedSubview(statusLabel)
@@ -506,17 +408,6 @@ final class EasyTierShareCard {
         rootStack.pinEdges(to: view)
     }
 
-    private func labeledRow(_ label: String, _ control: NSView, fill: Bool = false) -> NSView {
-        let titleLabel = HubTheme.makeLabel(label, size: 11, weight: .medium, color: .secondaryLabelColor)
-        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        if fill {
-            let stack = HubTheme.makeStack([titleLabel, control], orientation: .vertical, alignment: .width, spacing: 3)
-            return stack
-        }
-        control.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        return HubTheme.makeStack([titleLabel, control], orientation: .vertical, alignment: .width, spacing: 3)
-    }
-
     func update(state: HubState, lang: AppLanguage) {
         let easyTier = state.easyTier
         let settingsChanged = easyTier != self.state
@@ -529,24 +420,19 @@ final class EasyTierShareCard {
         subtitleLabel.textColor = easyTier.running ? .secondaryLabelColor : .systemOrange
 
         enableSwitch.state = easyTier.enabled ? .on : .off
+        // The address is editable only while the service is off. While it runs, the field shows the
+        // active config-server address and is locked against edits.
+        configServerField.isEditable = !easyTier.enabled
+        configServerField.isSelectable = true
 
         if settingsChanged {
-            syncFields(from: easyTier, lang: lang)
+            syncFields(from: easyTier)
         }
-        configureModeLabels(lang: lang)
-        configServerHint.stringValue = easyTier.mode == .configServer
-            ? lang.t("easytier.configServerHint")
-            : ""
+        configServerHint.stringValue = lang.t("easytier.configServerHint")
         errorLabel.stringValue = easyTier.error ?? ""
         errorLabel.isHidden = (easyTier.error == nil)
         statusLabel.stringValue = statusText(state: easyTier, lang: lang)
 
-        applyButton.configure(title: lang.t("easytier.apply"), leadingSymbol: "checkmark")
-        applyButton.isEnabled = !isApplying
-        powerButton.configure(
-            title: easyTier.enabled ? lang.t("easytier.stopAction") : lang.t("easytier.startAction"),
-            leadingSymbol: easyTier.enabled ? "stop.circle" : "play.circle"
-        )
         copyButton.isHidden = easyTier.shareURL == nil
         if easyTier.shareURL != nil {
             configureShareCopyButton(copyButton, copied: state.copied, lang: lang)
@@ -560,24 +446,14 @@ final class EasyTierShareCard {
     }
 
     private func statusText(state easyTier: HubViewModel.EasyTierState, lang: AppLanguage) -> String {
-        guard easyTier.enabled else { return lang.t("easytier.startAction") }
         var parts: [String] = []
-        parts.append(lang.t("easytier.mode." + easyTier.mode.rawValue))
-        if easyTier.mode == .configServer {
-            parts.append(EasyTierConfig.configServerEndpoint(easyTier.configServerURL))
-        } else {
-            parts.append(EasyTierConfig.masked(easyTier.networkName))
-        }
+        let endpoint = EasyTierConfig.configServerEndpoint(easyTier.configServerURL)
+        if !endpoint.isEmpty { parts.append(endpoint) }
         if let address = easyTier.addresses.first {
             parts.append("\(lang.t("easytier.virtualIPv4")) \(address)")
         }
         parts.append("\(easyTier.peerCount) " + lang.t("easytier.peersCount"))
         return parts.joined(separator: " · ")
-    }
-
-    private func configureModeLabels(lang: AppLanguage) {
-        modeControl.setLabel(lang.t("easytier.mode.configServer"), forSegment: 0)
-        modeControl.setLabel(lang.t("easytier.mode.manual"), forSegment: 1)
     }
 
     /// True while the given control holds the window's keyboard focus.
@@ -586,88 +462,23 @@ final class EasyTierShareCard {
     }
 
     /// Field edits are never clobbered while the operator is typing.
-    private func syncFields(from easyTier: HubViewModel.EasyTierState, lang: AppLanguage) {
-        let derived = easyTier.derivedVirtualIPv4
+    private func syncFields(from easyTier: HubViewModel.EasyTierState) {
         if !isEditing(configServerField) {
             configServerField.stringValue = easyTier.configServerURL
-        }
-        if !isEditing(peersView) {
-            peersView.string = easyTier.peers.joined(separator: "\n")
-        }
-        if !isEditing(networkNameField) {
-            networkNameField.stringValue = easyTier.networkName
-        }
-        if !isEditing(networkSecretField) {
-            networkSecretField.stringValue = ""
-            networkSecretField.placeholderString = easyTier.hasNetworkSecret
-                ? String(repeating: "•", count: 8)
-                : lang.t("easytier.networkSecretPlaceholder")
-        }
-        if !isEditing(virtualIPv4Field) {
-            virtualIPv4Field.stringValue = easyTier.virtualIPv4
-            virtualIPv4Field.placeholderString = derived.isEmpty ? lang.t("easytier.auto") : derived
-        }
-        if !isEditing(subnetField) {
-            subnetField.stringValue = easyTier.subnet
-        }
-        if !isEditing(hostnameField) {
-            hostnameField.stringValue = easyTier.hostname
-        }
-        if !isEditing(hostnameField) {
-            hostnameField.placeholderString = lang.t("easytier.deviceNameDefault")
-        }
-        if !isEditing(mtuField) {
-            mtuField.stringValue = easyTier.mtuText
-        }
-        modeControl.selectedSegment = easyTier.mode == .configServer ? 0 : 1
-        configServerField.isHidden = easyTier.mode != .configServer
-        configServerHint.isHidden = easyTier.mode != .configServer
-        manualStack.isHidden = easyTier.mode != .manual
-    }
-
-    private func currentDraft() -> EasyTierDraft {
-        var draft = EasyTierDraft()
-        draft.mode = modeControl.selectedSegment == 0 ? .configServer : .manual
-        draft.configServerURL = configServerField.stringValue
-        draft.peersText = peersView.string
-        draft.networkName = networkNameField.stringValue
-        let secret = networkSecretField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        draft.networkSecret = secret.isEmpty ? nil : secret
-        draft.virtualIPv4 = virtualIPv4Field.stringValue
-        draft.subnet = subnetField.stringValue
-        draft.hostname = hostnameField.stringValue
-        draft.mtuText = mtuField.stringValue
-        return draft
-    }
-
-    private func submitDraft() {
-        guard !isApplying else { return }
-        isApplying = true
-        applyButton.isEnabled = false
-        let draft = currentDraft()
-        onApplyDraft?(draft) { [weak self] error in
-            guard let self else { return }
-            self.isApplying = false
-            self.applyButton.isEnabled = true
-            if error == nil {
-                self.networkSecretField.stringValue = ""
-            }
-            self.state.error = error
         }
     }
 
     @objc private func switchToggled(_ sender: NSSwitch) {
-        onToggleEnabled?(sender.state == .on)
+        onToggleEnabled?(sender.state == .on, configServerField.stringValue)
     }
+}
 
-    @objc private func modeChanged(_ sender: NSSegmentedControl) {
-        let mode: EasyTierMode = sender.selectedSegment == 0 ? .configServer : .manual
-        configServerField.isHidden = mode != .configServer
-        configServerHint.isHidden = mode != .configServer
-        manualStack.isHidden = mode != .manual
-        configServerHint.stringValue = mode == .configServer
-            ? AppLanguage.shared.t("easytier.configServerHint")
-            : ""
+extension EasyTierShareCard: NSTextFieldDelegate {
+    func controlTextDidEndEditing(_ obj: Notification) {
+        guard let field = obj.object as? NSTextField, field === configServerField else { return }
+        // Meaningful only while the service is off; the field is locked while it runs.
+        guard !state.enabled else { return }
+        onCommitAddress?(field.stringValue)
     }
 }
 

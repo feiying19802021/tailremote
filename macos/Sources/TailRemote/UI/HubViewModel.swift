@@ -429,9 +429,26 @@ final class HubViewModel {
         }
     }
 
-    func setEasyTierEnabled(_ enabled: Bool) {
+    /// The EasyTier service switch is the only control: it commits the config-server address shown
+    /// in the settings field (manual mode is gone - the server pushes name/secret/nodes/address) and
+    /// starts or stops the node.
+    func setEasyTierConfig(enabled: Bool, configServerURL: String) {
         easyTierState.enabled = enabled
-        updateEasyTier { config in config.enabled = enabled }
+        updateEasyTier { config in
+            config.mode = .configServer
+            config.configServerURL = configServerURL
+            config.enabled = enabled
+        }
+    }
+
+    /// Saves an address edit made while the service is off, without changing the running state.
+    func commitEasyTierAddress(_ configServerURL: String) {
+        let enabled = easyTierState.enabled
+        updateEasyTier { config in
+            config.mode = .configServer
+            config.configServerURL = configServerURL
+            config.enabled = enabled
+        }
     }
 
     func copyEasyTierURL() {

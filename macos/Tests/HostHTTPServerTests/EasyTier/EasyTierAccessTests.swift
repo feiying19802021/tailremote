@@ -758,6 +758,9 @@ final class EasyTierAccessTests: XCTestCase {
     @MainActor
     func testRefreshPeersBackgroundSkipsSyncWhenOnlyDirectIsOn() async {
         let host = HostController()
+        // Hermetic: HostController loads the real settings.json, and a machine that has EasyTier
+        // enabled would otherwise make easyTierState.enabled true and skip this early-return.
+        host.easyTierConfig.enabled = false
         host.access = nil
         host.networkError = "Start EasyTier"
         var syncCalls = 0

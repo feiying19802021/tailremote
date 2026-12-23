@@ -11,7 +11,7 @@ final class EasyTierSafetyTests: XCTestCase {
     // MARK: - Secrets reach the child as environment
 
     func testSecretsAreLayeredOntoTheDaemonEnvironment() {
-        let base = ["PATH": "/usr/bin:/bin", "HOME": "/var/root", "ET_NETWORK_SECRET": "stale"]
+        let base = ["PATH": "/usr/bin:/bin:/opt/homebrew/bin", "HOME": "/var/root", "ET_NETWORK_SECRET": "stale"]
         let merged = EasyTierSupervisor.mergedEnvironment(
             base: base,
             secrets: ["ET_NETWORK_SECRET": "office-secret", "ET_CONFIG_SERVER": "udp://et.example.com:22020/token"]
@@ -22,12 +22,12 @@ final class EasyTierSafetyTests: XCTestCase {
         let pathParts = (merged["PATH"] ?? "").split(separator: ":").map(String.init)
         XCTAssertEqual(pathParts.prefix(4), ["/usr/sbin", "/sbin", "/usr/bin", "/bin"],
                        "easytier-core configures the macOS TUN with ifconfig, which lives in /sbin")
-        XCTAssertTrue(pathParts.contains("/opt/homebrew/bin"), "the daemon's own PATH entries are kept")
+        XCTAssertTrue(pathParts.contains("/opt/homebrew/bin"), "the daemon's own non-system PATH entries are kept")
     }
 
     func testChildEnvironmentAlwaysCarriesTheSystemPath() {
         let merged = EasyTierSupervisor.mergedEnvironment(base: ["PATH": "/usr/bin:/bin"], secrets: [:])
-        XCTAssertTrue(merged["PATH"]!.split(separator: ":").contains("sbin")
+        XCTAssertTrue(merged["PATH"]!.split(separator: ":").contains("/sbin")
                       && merged["PATH"]!.contains("/usr/sbin"),
                       "a launchd daemon without /sbin still gives the child a usable PATH")
         let bare = EasyTierSupervisor.mergedEnvironment(base: [:], secrets: [:])

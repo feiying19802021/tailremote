@@ -101,7 +101,7 @@ easytier-cli stats           # throughput/latency counters
 - **"EasyTier binary is missing or not trusted":** the host only runs bundled tools whose code
   signature matches its own Developer ID team, so an ad-hoc/unsigned local build refuses to start the
   overlay. That is deliberate - the tools are execed by a root service. To exercise the overlay in a
-  local build, the machine's administrator can opt into "any signed tool" with
+  local build, the machine's administrator opts in with
   `sudo mkdir -p /etc/tailremote && sudo touch /etc/tailremote/allow-unsigned-easytier`; release
   builds never need it, and the file is only honoured when it exists on the machine (never from the app).
 - **Wake-on-LAN button does nothing for a remote viewer:** wake is issued by the controlled machine

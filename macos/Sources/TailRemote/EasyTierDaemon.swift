@@ -789,12 +789,17 @@ enum EasyTierSupervisor {
             runningProcess.terminate()
             let pid = runningProcess.processIdentifier
             killTask?.cancel()
-            killTask = Task { [weak runningProcess] in
+            // Capture the Process STRONGLY: stop() nils the stored reference before returning, so a
+            // weak capture would deallocate the Process mid-flight and `isRunning` would read nil -
+            // skipping the SIGKILL escalation and leaving a node that ignores or drags on SIGTERM
+            // running forever (the observed "off doesn't stop the mesh" bug). The pid is also kept
+            // as a fallback in case the Process object is torn down before the deadline.
+            killTask = Task { [runningProcess] in
                 let deadline = Date().addingTimeInterval(Self.terminateGracePeriod)
-                while runningProcess?.isRunning == true, Date() < deadline {
+                while runningProcess.isRunning, Date() < deadline {
                     try? await Task.sleep(nanoseconds: 100_000_000)
                 }
-                if runningProcess?.isRunning == true {
+                if runningProcess.isRunning || kill(pid, 0) == 0 {
                     kill(pid, SIGKILL)
                 }
             }

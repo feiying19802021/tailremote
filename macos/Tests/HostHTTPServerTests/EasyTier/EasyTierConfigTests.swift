@@ -190,6 +190,31 @@ final class EasyTierConfigTests: XCTestCase {
             .fingerprint(networkSecret: "s", machineID: "m"))
     }
 
+    func testFingerprintChangesWithConfigServerToken() {
+        // The config-server URL (token included) rides in ET_CONFIG_SERVER, not argv. Changing it
+        // must still change the fingerprint, otherwise the daemon reuses the stale node and the
+        // machine never joins the new network.
+        var config = EasyTierConfig()
+        config.mode = .configServer
+        config.configServerURL = "tcp://et.example.com:8002/user"
+        let userFingerprint = config.fingerprint(networkSecret: "", machineID: "m")
+        config.configServerURL = "tcp://et.example.com:8002/test"
+        XCTAssertNotEqual(userFingerprint, config.fingerprint(networkSecret: "", machineID: "m"),
+                          "a token change must restart the node onto the new network")
+        config.configServerURL = "tcp://et.example.com:8002/user"
+        XCTAssertEqual(userFingerprint, config.fingerprint(networkSecret: "", machineID: "m"),
+                       "the same config must reproduce the same fingerprint")
+    }
+
+    func testFingerprintChangesWithNetworkSecret() {
+        var config = EasyTierConfig()
+        config.mode = .manual
+        config.networkName = "office"
+        let first = config.fingerprint(networkSecret: "alpha", machineID: "m")
+        XCTAssertNotEqual(first, config.fingerprint(networkSecret: "beta", machineID: "m"),
+                          "the secret rides in ET_NETWORK_SECRET; changing it must restart the node")
+    }
+
     // MARK: - Validation & persistence
 
     func testNormalizeAndValidateRejectsIncompleteManualConfig() {

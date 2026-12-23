@@ -414,10 +414,18 @@ extension EasyTierConfig {
         return value.isEmpty ? EasyTierConfig.operatorDefaultHostname() : value
     }
 
-    /// Stable fingerprint of the child's argv so a config change forces a restart.
+    /// Stable fingerprint of the child's argv *and* environment so any config change forces a
+    /// restart. The config-server URL and the network secret ride in the environment (never argv),
+    /// so hashing argv alone would let a token/secret change slip through and leave the node running
+    /// with the stale server or secret.
     func fingerprint(networkSecret: String, machineID: String) -> String {
-        String(EasyTierConfig.stableHash(easyTierCoreArguments(networkSecret: networkSecret, machineID: machineID)
-            .joined(separator: "\u{1}")), radix: 16)
+        let argv = easyTierCoreArguments(networkSecret: networkSecret, machineID: machineID)
+            .joined(separator: "\u{1}")
+        let environment = easyTierCoreEnvironment(networkSecret: networkSecret)
+            .sorted { $0.key < $1.key }
+            .map { "\($0.key)=\($0.value)" }
+            .joined(separator: "\u{1}")
+        return String(EasyTierConfig.stableHash(argv + "\u{2}" + environment), radix: 16)
     }
 
     // MARK: - Redaction

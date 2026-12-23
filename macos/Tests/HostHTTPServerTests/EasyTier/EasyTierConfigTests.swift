@@ -242,7 +242,7 @@ final class EasyTierConfigTests: XCTestCase {
         XCTAssertEqual(decoded.mode, .configServer)
         XCTAssertEqual(decoded.networkName, "office")
         XCTAssertEqual(decoded.mtu, 1380)
-        // The token is not round-tripped through JSON; it lives in the Keychain.
+        // The token is not round-tripped through JSON; it lives in the 0600 secrets file.
         XCTAssertEqual(decoded.networkSecret, "")
         XCTAssertEqual(EasyTierConfig.configServerEndpoint(decoded.configServerURL), "udp://et.example.com:22020")
     }
@@ -252,8 +252,10 @@ final class EasyTierConfigTests: XCTestCase {
             .appendingPathComponent("tailremote-easytier-settings-\(UUID().uuidString)")
         defer {
             try? FileManager.default.removeItem(at: url)
-            EasyTierSecretStore.clear(account: EasyTierSecretStore.networkSecretAccount)
-            EasyTierSecretStore.clear(account: EasyTierSecretStore.configServerTokenAccount)
+            // Hermetic: clear the secrets beside the temp settings file, not the installed app's,
+            // so running the suite never wipes the live config-server token.
+            EasyTierSecretStore.clear(account: EasyTierSecretStore.networkSecretAccount, settingsURL: url)
+            EasyTierSecretStore.clear(account: EasyTierSecretStore.configServerTokenAccount, settingsURL: url)
         }
 
         var config = EasyTierConfig()

@@ -455,54 +455,73 @@ extension EasyTierConfig {
     }
 }
 
-// MARK: - Keychain-backed secret store
+// MARK: - File-backed secret store
 
-/// Stores EasyTier secrets in the macOS Keychain, scoped to this app.
+/// Stores the EasyTier secrets (the manual network secret and the config-server token) in a 0600
+/// file next to `local.key` and `settings.json`.
+///
+/// These used to live in the macOS Keychain, but a keychain item's default access control is tied
+/// to the signature of the app that created it: every ad-hoc re-sign (each local rebuild)
+/// invalidated that, the read came back empty, and the next settings save then *cleared* the stored
+/// secret - so the config-server token kept vanishing and `easytier-core` failed with "empty
+/// token". A user-owned 0600 file has the same privacy posture as `local.key` and survives
+/// re-signing. EasyTier itself is new in this release, so there are no keychain items to migrate.
 enum EasyTierSecretStore {
-    static let service = "com.reddawn.tailremote.easytier"
-    static let networkSecretAccount = "network-secret"
-    static let configServerTokenAccount = "config-server-token"
+    static let networkSecretAccount = "networkSecret"
+    static let configServerTokenAccount = "configServerToken"
 
-    private static func baseQuery(_ account: String) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: service,
-         kSecAttrAccount as String: account]
+    /// The secrets file that sits beside a given settings.json, so a non-default settings file (a
+    /// test fixture, a second profile) keeps its secrets with it instead of touching the installed
+    /// app's.
+    static func storeURL(for settingsURL: URL) -> URL {
+        settingsURL.deletingLastPathComponent().appendingPathComponent("easytier.secrets")
     }
 
-    static func read(account: String) -> String? {
-        var query = baseQuery(account)
-        query[kSecReturnAttributes as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var attributes: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &attributes) == errSecSuccess,
-              let dict = attributes as? [String: Any],
-              let data = dict[kSecValueData as String] as? Data,
-              let text = String(data: data, encoding: .utf8) else {
-            return nil
+    private static func readStore(at url: URL) -> [String: String] {
+        guard let data = try? Data(contentsOf: url),
+              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return [:]
         }
-        return text
+        var result: [String: String] = [:]
+        for (key, value) in object {
+            if let string = value as? String, !string.isEmpty { result[key] = string }
+        }
+        return result
+    }
+
+    private static func writeStore(_ store: [String: String], at url: URL) -> Bool {
+        do {
+            let data = try JSONSerialization.data(withJSONObject: store,
+                                                  options: [.prettyPrinted, .sortedKeys])
+            try data.write(to: url, options: [.atomic])
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            return true
+        } catch {
+            NSLog("TailRemote: could not write the EasyTier secrets store: %@", error.localizedDescription)
+            return false
+        }
+    }
+
+    static func read(account: String, from settingsURL: URL = SettingsStore.defaultURL) -> String? {
+        readStore(at: storeURL(for: settingsURL))[account]
     }
 
     @discardableResult
-    static func write(_ value: String, account: String) -> Bool {
+    static func write(_ value: String, account: String,
+                      settingsURL: URL = SettingsStore.defaultURL) -> Bool {
+        let url = storeURL(for: settingsURL)
+        var store = readStore(at: url)
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
-            clear(account: account)
-            return true
+            store.removeValue(forKey: account)
+        } else {
+            store[account] = trimmed
         }
-        let data = Data(trimmed.utf8)
-        let updateStatus = SecItemUpdate(baseQuery(account) as CFDictionary,
-                                        [kSecValueData as String: data] as CFDictionary)
-        if updateStatus == errSecSuccess { return true }
-        guard updateStatus == errSecItemNotFound else { return false }
-        var query = baseQuery(account)
-        query[kSecValueData as String] = data
-        query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        return SecItemAdd(query as CFDictionary, nil) == errSecSuccess
+        return writeStore(store, at: url)
     }
 
-    static func clear(account: String) {
-        SecItemDelete(baseQuery(account) as CFDictionary)
+    static func clear(account: String, settingsURL: URL = SettingsStore.defaultURL) {
+        _ = write("", account: account, settingsURL: settingsURL)
     }
 
     static var networkSecret: String? { read(account: networkSecretAccount) }
@@ -526,15 +545,27 @@ enum EasyTierSettingsStore {
         // A hand-edited settings.json gets the same peer normalization the UI/CLI applies, so the
         // argv handed to the root daemon is always scheme-qualified.
         config.peers = EasyTierConfig.normalizedPeers(config.peers)
-        config.networkSecret = EasyTierSecretStore.networkSecret ?? ""
+        // Secrets live beside their settings.json: re-attach them from *this* file's store. The
+        // decoder filled networkSecret/configServerURL from the installed app's default store, which
+        // is wrong for a non-default settings file.
+        config.networkSecret = EasyTierSecretStore.read(
+            account: EasyTierSecretStore.networkSecretAccount, from: url) ?? ""
+        let endpoint = EasyTierConfig.configServerEndpoint(config.configServerURL)
+        if !endpoint.isEmpty {
+            let token = EasyTierSecretStore.read(
+                account: EasyTierSecretStore.configServerTokenAccount, from: url) ?? ""
+            config.configServerURL = EasyTierConfig.rebuildConfigServerURL(endpoint: endpoint, token: token)
+        }
         return config
     }
 
     static func save(_ config: EasyTierConfig, to url: URL = SettingsStore.defaultURL) throws {
-        EasyTierSecretStore.write(config.networkSecret, account: EasyTierSecretStore.networkSecretAccount)
+        EasyTierSecretStore.write(config.networkSecret, account: EasyTierSecretStore.networkSecretAccount,
+                                  settingsURL: url)
         EasyTierSecretStore.write(
             EasyTierConfig.configServerToken(config.configServerURL),
-            account: EasyTierSecretStore.configServerTokenAccount
+            account: EasyTierSecretStore.configServerTokenAccount,
+            settingsURL: url
         )
         let data = try JSONEncoder().encode(config)
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {

@@ -58,6 +58,7 @@ extension AppLanguage {
         "easytier.auto": "auto",
         "easytier.deviceNameDefault": "this Mac",
         "easytier.peersCount": "peers",
+        "easytier.rotateHelp": "Generate a new access passcode",
     ]
 
     private static let rawKeys = """

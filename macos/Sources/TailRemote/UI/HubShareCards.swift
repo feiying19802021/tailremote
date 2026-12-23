@@ -330,17 +330,18 @@ final class EasyTierShareCard: NSObject {
     /// Committed when the address field loses focus while the service is off, so an edit survives
     /// the next state refresh instead of being clobbered by the stored value.
     var onCommitAddress: ((String) -> Void)?
+    /// Rotates the shared access passcode (the same token LAN/VPN uses), matching the Direct card.
+    var onRotateToken: (() -> Void)?
 
     private let deviceNameLabel = HubTheme.makeLabel("", size: 15, weight: .semibold)
     private let subtitleLabel = HubTheme.makeLabel("", size: 12.5, color: .secondaryLabelColor)
     private let enableSwitch = NSSwitch()
     private let aiCopyButton = ModernButton(variant: .secondary, compact: true, title: AppLanguage.shared.t("ai.copy"))
     private let copyButton = ModernButton(variant: .primary, compact: false)
+    private let rotateButton = ModernButton(variant: .icon, compact: false, leadingSymbol: "arrow.clockwise")
     private var qrBadge = QRCodeBadge()
 
     private let configServerField = NSTextField()
-    private let configServerHint = HubTheme.makeLabel("", size: 11, color: .secondaryLabelColor, singleLine: false)
-    private let statusLabel = HubTheme.makeLabel("", size: 11.5, color: .secondaryLabelColor, singleLine: false)
     private let errorLabel = HubTheme.makeLabel("", size: 11.5, color: .systemOrange, singleLine: false)
 
     private var state = HubViewModel.EasyTierState()
@@ -376,24 +377,26 @@ final class EasyTierShareCard: NSObject {
         configServerField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         configServerField.placeholderString = "tcp://host:22020/<token>"
         configServerField.delegate = self
-        configServerHint.stringValue = ""
-        configServerHint.preferredMaxLayoutWidth = 380
 
         aiCopyButton.isHidden = true
         copyButton.onClick = { [weak self] in self?.onCopyLink?() }
+        let rotateHelp = AppLanguage.shared.t("easytier.rotateHelp")
+        rotateButton.customAccessibilityLabel = rotateHelp
+        rotateButton.toolTip = rotateHelp
+        rotateButton.setContentHuggingPriority(.required, for: .horizontal)
+        rotateButton.onClick = { [weak self] in self?.onRotateToken?() }
 
         let configStack = HubTheme.makeStack(
-            [configServerField, configServerHint],
+            [configServerField],
             orientation: .vertical, alignment: .width, spacing: 4
         )
 
         let formStack = HubTheme.makeStack(orientation: .vertical, alignment: .width, spacing: 10)
         formStack.addArrangedSubview(configStack)
         formStack.addArrangedSubview(HubTheme.makeStack(
-            [HubTheme.makeSpacer(minWidth: 8), copyButton],
+            [copyButton, rotateButton],
             orientation: .horizontal, alignment: .centerY, spacing: 8
         ))
-        formStack.addArrangedSubview(statusLabel)
         formStack.addArrangedSubview(errorLabel)
 
         let leftStack = HubTheme.makeStack([headerRow, formStack], orientation: .vertical, alignment: .width, spacing: 12)
@@ -428,13 +431,13 @@ final class EasyTierShareCard: NSObject {
         if settingsChanged {
             syncFields(from: easyTier)
         }
-        configServerHint.stringValue = lang.t("easytier.configServerHint")
         errorLabel.stringValue = easyTier.error ?? ""
         errorLabel.isHidden = (easyTier.error == nil)
-        statusLabel.stringValue = statusText(state: easyTier, lang: lang)
 
-        copyButton.isHidden = easyTier.shareURL == nil
-        if easyTier.shareURL != nil {
+        let hasShare = easyTier.shareURL != nil
+        copyButton.isHidden = !hasShare
+        rotateButton.isHidden = !hasShare
+        if hasShare {
             configureShareCopyButton(copyButton, copied: state.copied, lang: lang)
         }
         let showAI = easyTier.error != nil
@@ -443,17 +446,6 @@ final class EasyTierShareCard: NSObject {
             configureAICopyButton(aiCopyButton, copied: state.aiCopiedTarget == .easytier, lang: lang)
         }
         qrBadge.update(url: easyTier.qrURL)
-    }
-
-    private func statusText(state easyTier: HubViewModel.EasyTierState, lang: AppLanguage) -> String {
-        var parts: [String] = []
-        let endpoint = EasyTierConfig.configServerEndpoint(easyTier.configServerURL)
-        if !endpoint.isEmpty { parts.append(endpoint) }
-        if let address = easyTier.addresses.first {
-            parts.append("\(lang.t("easytier.virtualIPv4")) \(address)")
-        }
-        parts.append("\(easyTier.peerCount) " + lang.t("easytier.peersCount"))
-        return parts.joined(separator: " · ")
     }
 
     /// True while the given control holds the window's keyboard focus.

@@ -239,6 +239,9 @@ final class HubViewController: NSViewController {
         easyTierCard.onCommitAddress = { [weak self] address in
             self?.model.commitEasyTierAddress(address)
         }
+        // The overlay shares the Direct passcode, so rotating it here rotates the same token (and
+        // onDirectConfigChanged rebinds the overlay listener with the new value).
+        easyTierCard.onRotateToken = { [weak self] in self?.model.rotateDirectToken() }
 
         directCard.onToggleEnabled = { [weak self] in self?.model.setDirectEnabled($0) }
         directCard.onSelectAddress = { [weak self] in self?.model.selectedDirectAddress = $0 }

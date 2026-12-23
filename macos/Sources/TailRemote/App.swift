@@ -401,7 +401,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             takenIPv4: taken
         )
         let fingerprint = config.fingerprint(networkSecret: config.networkSecret, machineID: machineID)
-        let status = EasyTierDaemonClient.shared.start(args: args, fingerprint: fingerprint)
+        // The secret (and, in config-server mode, the URL) travel as environment, never argv, so the
+        // daemon must receive them explicitly - otherwise easytier-core joins with no identity.
+        let environment = config.easyTierCoreEnvironment(networkSecret: config.networkSecret)
+        let status = EasyTierDaemonClient.shared.start(args: args, environment: environment, fingerprint: fingerprint)
         host.easyTierDaemonRunning = status?.running == true
         if let message = status?.lastError {
             host.easyTierError = message
@@ -425,7 +428,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             takenIPv4: Set((host.access?.peers ?? []).compactMap(\.ipv4))
         )
         let fingerprint = config.fingerprint(networkSecret: config.networkSecret, machineID: machineID)
-        _ = EasyTierDaemonClient.shared.restart(args: args, fingerprint: fingerprint)
+        let environment = config.easyTierCoreEnvironment(networkSecret: config.networkSecret)
+        _ = EasyTierDaemonClient.shared.restart(args: args, environment: environment, fingerprint: fingerprint)
     }
 
     private static let peerItemTag = 100

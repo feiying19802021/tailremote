@@ -497,9 +497,9 @@ enum EasyTierSupervisor {
         func handle(_ request: EasyTierDaemon.Request) -> [String: Any] {
             switch request.action {
             case .start:
-                return reply(start(args: request.args, fingerprint: request.fingerprint))
+                return reply(start(args: request.args, environment: request.environment, fingerprint: request.fingerprint))
             case .restart:
-                return reply(restart(args: request.args, fingerprint: request.fingerprint))
+                return reply(restart(args: request.args, environment: request.environment, fingerprint: request.fingerprint))
             case .stop:
                 return reply(stop())
             case .status:
@@ -528,7 +528,7 @@ enum EasyTierSupervisor {
         }
 
         @discardableResult
-        func start(args: [String], fingerprint: String) -> State {
+        func start(args: [String], environment: [String: String] = [:], fingerprint: String) -> State {
             // argv arrives from the unprivileged app: reject anything the app's own builder would
             // never emit before it can reach a root-owned exec.
             if let rejection = EasyTierSupervisor.argvRejection(for: args) {
@@ -543,6 +543,7 @@ enum EasyTierSupervisor {
             // shipped updated binaries while the requested argv stayed identical.
             let refreshed = EasyTierSupervisor.syncInstalledCopy()
             lock.lock()
+            childEnvironment = environment
             if args.isEmpty {
                 lastError = "EasyTier is disabled."
                 lock.unlock()
@@ -554,7 +555,7 @@ enum EasyTierSupervisor {
                     self.args = args
                     self.fingerprint = fingerprint
                     lock.unlock()
-                    return restart(args: args, fingerprint: fingerprint)
+                    return restart(args: args, environment: environment, fingerprint: fingerprint)
                 }
                 let snapshot = State(running: true, pid: Int(process?.processIdentifier ?? -1),
                                      fingerprint: fingerprint, restarts: restarts, lastError: lastError)
@@ -566,7 +567,7 @@ enum EasyTierSupervisor {
                 self.args = args
                 self.fingerprint = fingerprint
                 lock.unlock()
-                return restart(args: args, fingerprint: fingerprint)
+                return restart(args: args, environment: environment, fingerprint: fingerprint)
             }
             self.args = args
             self.fingerprint = fingerprint
@@ -575,7 +576,7 @@ enum EasyTierSupervisor {
         }
 
         @discardableResult
-        func restart(args: [String], fingerprint: String) -> State {
+        func restart(args: [String], environment: [String: String] = [:], fingerprint: String) -> State {
             lock.lock()
             restartTask?.cancel()
             restartTask = nil
@@ -584,6 +585,7 @@ enum EasyTierSupervisor {
             desiredRunning = !args.isEmpty
             self.args = args
             self.fingerprint = fingerprint
+            childEnvironment = environment
             lock.unlock()
 
             if let runningProcess, runningProcess.isRunning {
@@ -723,11 +725,11 @@ enum EasyTierSupervisor {
             let task = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                 guard let self, !Task.isCancelled else { return }
-                let (desired, running, args, fingerprint) = self.lock.withLock {
-                    (self.desiredRunning, self.process?.isRunning == true, self.args, self.fingerprint)
+                let (desired, running, args, fingerprint, environment) = self.lock.withLock {
+                    (self.desiredRunning, self.process?.isRunning == true, self.args, self.fingerprint, self.childEnvironment)
                 }
                 if desired && !running {
-                    _ = self.start(args: args, fingerprint: fingerprint)
+                    _ = self.start(args: args, environment: environment, fingerprint: fingerprint)
                 }
             }
             restartTask = task

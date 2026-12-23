@@ -368,8 +368,8 @@ extension EasyTierConfig {
         // argv: macOS shows the argv of every process to every local account, so they travel as
         // ET_NETWORK_SECRET / ET_CONFIG_SERVER environment values instead (`easytier-core --help`:
         // both flags read those env vars). See `easyTierCoreEnvironment`.
-        // (In config-server mode the server pushes name/secret/peers/address, so the only
-        // parameters left are the rpc portal and an optional MTU.)
+        // (In config-server mode the server pushes name/secret/peers/address; the node still needs
+        // an explicit machine id and the rpc portal - see below.)
         if mode == .manual {
             add("--network-name", networkName)
             if !peers.isEmpty {
@@ -381,6 +381,13 @@ extension EasyTierConfig {
                 add("-i", "\(ip)/\(prefix)")
             }
             add("--hostname", effectiveHostname)
+        }
+        if mode == .configServer {
+            // The web client identifies this node by a machine id. Left unspecified, easytier-core
+            // resolves it from a $HOME state directory ("HOME is not set, cannot resolve machine id
+            // state directory") - but the root launchd daemon's child has no HOME, so the config
+            // server connection never starts. Pass the stable IOPlatformUUID-derived id explicitly.
+            add("--machine-id", machineID)
         }
         add("-r", String(EasyTierConfig.rpcPortalPort))
         if let mtu, (576...9000).contains(mtu) {

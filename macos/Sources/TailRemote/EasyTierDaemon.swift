@@ -245,7 +245,7 @@ enum EasyTierSupervisor {
     /// patched app, a stale build, or a forged control frame from driving root-level flags such as
     /// `--listeners`, `--vpn-portal`, `--accept-dns` or `-d/--daemon`.
     static let allowedCoreFlags: Set<String> = [
-        "--network-name", "-p", "-i", "--hostname", "-r", "--mtu"
+        "--network-name", "-p", "-i", "--hostname", "-r", "--mtu", "--machine-id"
     ]
 
     /// Returns a human-readable reason when argv is not a sequence of `flag` / `flag value` pairs

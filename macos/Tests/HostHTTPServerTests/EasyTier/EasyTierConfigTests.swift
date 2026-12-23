@@ -157,11 +157,26 @@ final class EasyTierConfigTests: XCTestCase {
 
         let args = config.easyTierCoreArguments(networkSecret: "unused", machineID: "machine-1")
         // Config-server mode: the server pushes name/secret/peers/address, and the URL (token inside)
-        // is passed as ET_CONFIG_SERVER, never as argv.
-        XCTAssertEqual(args, ["-r", "15888"])
+        // is passed as ET_CONFIG_SERVER, never as argv. The node still gets an explicit --machine-id:
+        // without it the web client tries to resolve a $HOME state directory that does not exist for
+        // the root launchd daemon and never connects to the config server.
+        XCTAssertEqual(args, ["--machine-id", "machine-1", "-r", "15888"])
+        XCTAssertTrue(args.contains("--machine-id"), "the web client needs an explicit machine id")
         XCTAssertFalse(args.contains("-w"))
+        XCTAssertFalse(args.contains("--network-name"), "the server pushes the network name")
         XCTAssertEqual(config.easyTierCoreEnvironment(networkSecret: "unused"),
                        ["ET_CONFIG_SERVER": "udp://et.example.com:22020/token123"])
+    }
+
+    func testManualModeDoesNotPassMachineId() throws {
+        var config = EasyTierConfig()
+        config.mode = .manual
+        config.networkName = "office"
+        config.subnet = "10.126.126.0/24"
+        try config.normalizeAndValidate()
+        let args = config.easyTierCoreArguments(networkSecret: "shh", machineID: "machine-1")
+        // Manual mode has no web client, so no machine id is needed (and none should leak in).
+        XCTAssertFalse(args.contains("--machine-id"), "\(args)")
     }
 
     func testFingerprintChangesOnlyWithArgv() {

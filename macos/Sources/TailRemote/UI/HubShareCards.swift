@@ -390,27 +390,26 @@ final class EasyTierShareCard: NSObject {
             [configServerField],
             orientation: .vertical, alignment: .width, spacing: 4
         )
-
-        let formStack = HubTheme.makeStack(orientation: .vertical, alignment: .width, spacing: 10)
-        formStack.addArrangedSubview(configStack)
-        formStack.addArrangedSubview(HubTheme.makeStack(
+        let buttonRow = HubTheme.makeStack(
             [copyButton, rotateButton],
             orientation: .horizontal, alignment: .centerY, spacing: 8
-        ))
-        formStack.addArrangedSubview(errorLabel)
-
-        let leftStack = HubTheme.makeStack([headerRow, formStack], orientation: .vertical, alignment: .width, spacing: 12)
-        // Fill the card with the left column (device name, address field, buttons) so the address
-        // field is wide enough to read and edit; the QR keeps its natural size on the right and is
-        // hidden entirely while the service is off (there is no share URL to encode).
-        leftStack.setContentHuggingPriority(.init(1), for: .horizontal)
-        let bodyRow = HubTheme.makeStack(
-            [leftStack, qrBadge.view],
+        )
+        // The device name and the config-server address are both long, so each gets its own
+        // full-width row instead of competing with the QR code for a cramped left column. The
+        // buttons and the QR share the row beneath (buttons left, QR right - matching the LAN/VPN
+        // card). The QR hides entirely while the service is off (no share URL to encode).
+        let bottomRow = HubTheme.makeStack(
+            [buttonRow, HubTheme.makeSpacer(minWidth: 8, priority: .init(1)), qrBadge.view],
             orientation: .horizontal, alignment: .centerY, spacing: 14
         )
         let aiRow = HubTheme.makeStack([aiCopyButton, HubTheme.makeSpacer(priority: .init(1))], orientation: .horizontal, alignment: .centerY, spacing: 8)
 
-        let rootStack = HubTheme.makeStack([bodyRow, aiRow], orientation: .vertical, alignment: .width, spacing: 10)
+        let rootStack = HubTheme.makeStack(orientation: .vertical, alignment: .width, spacing: 12)
+        rootStack.addArrangedSubview(headerRow)
+        rootStack.addArrangedSubview(configStack)
+        rootStack.addArrangedSubview(errorLabel)
+        rootStack.addArrangedSubview(bottomRow)
+        rootStack.addArrangedSubview(aiRow)
         view.addSubview(rootStack)
         rootStack.pinEdges(to: view)
     }

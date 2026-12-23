@@ -400,8 +400,12 @@ final class EasyTierShareCard: NSObject {
         formStack.addArrangedSubview(errorLabel)
 
         let leftStack = HubTheme.makeStack([headerRow, formStack], orientation: .vertical, alignment: .width, spacing: 12)
+        // Fill the card with the left column (device name, address field, buttons) so the address
+        // field is wide enough to read and edit; the QR keeps its natural size on the right and is
+        // hidden entirely while the service is off (there is no share URL to encode).
+        leftStack.setContentHuggingPriority(.init(1), for: .horizontal)
         let bodyRow = HubTheme.makeStack(
-            [leftStack, HubTheme.makeSpacer(minWidth: 8, priority: .init(1)), qrBadge.view],
+            [leftStack, qrBadge.view],
             orientation: .horizontal, alignment: .centerY, spacing: 14
         )
         let aiRow = HubTheme.makeStack([aiCopyButton, HubTheme.makeSpacer(priority: .init(1))], orientation: .horizontal, alignment: .centerY, spacing: 8)
@@ -445,6 +449,7 @@ final class EasyTierShareCard: NSObject {
         if showAI {
             configureAICopyButton(aiCopyButton, copied: state.aiCopiedTarget == .easytier, lang: lang)
         }
+        qrBadge.view.isHidden = easyTier.qrURL == nil
         qrBadge.update(url: easyTier.qrURL)
     }
 

@@ -258,6 +258,7 @@ final class HostController {
     /// stop the supervised node.
     func updateEasyTier(
         _ mutate: (inout EasyTierConfig) -> Void,
+        restart: Bool = true,
         completion: @escaping @MainActor (Result<EasyTierConfig, Error>) -> Void
     ) {
         var next = easyTierConfig
@@ -289,7 +290,10 @@ final class HostController {
                 completion(.failure(error))
             }
         }
-        if let onChanged = onEasyTierChanged {
+        // `restart: false` persists the config without re-applying it to the node - used when the
+        // service is off and the operator is just editing the address, so a stale save can't race
+        // and revert a toggle that immediately follows.
+        if restart, let onChanged = onEasyTierChanged {
             onChanged(next, next.enabled, apply)
         } else {
             apply(nil)

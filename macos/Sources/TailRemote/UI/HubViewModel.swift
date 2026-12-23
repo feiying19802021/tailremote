@@ -416,8 +416,8 @@ final class HubViewModel {
     }
 
     /// Applies an EasyTier settings edit through the host (validate, persist, tell the daemon).
-    func updateEasyTier(_ mutate: (inout EasyTierConfig) -> Void, completion: (@MainActor (String?) -> Void)? = nil) {
-        host.updateEasyTier(mutate) { [weak self] result in
+    func updateEasyTier(_ mutate: (inout EasyTierConfig) -> Void, restart: Bool = true, completion: (@MainActor (String?) -> Void)? = nil) {
+        host.updateEasyTier(mutate, restart: restart) { [weak self] result in
             guard let self else { return }
             switch result {
             case .success:
@@ -442,13 +442,15 @@ final class HubViewModel {
     }
 
     /// Saves an address edit made while the service is off, without changing the running state.
+    /// `restart: false` matters: a plain save must not kick off an applyEasyTierConfig that could
+    /// land after (and revert) the toggle the operator presses immediately afterwards.
     func commitEasyTierAddress(_ configServerURL: String) {
         let enabled = easyTierState.enabled
-        updateEasyTier { config in
+        updateEasyTier({ config in
             config.mode = .configServer
             config.configServerURL = configServerURL
             config.enabled = enabled
-        }
+        }, restart: false)
     }
 
     func copyEasyTierURL() {

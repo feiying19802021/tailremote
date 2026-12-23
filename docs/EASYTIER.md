@@ -48,7 +48,7 @@ protocol on `:22020/udp`). If you expose it as `wss://`, put a TLS reverse proxy
 | :--- | :--- | :--- |
 | Nodes (peers) | `tcp://203.0.113.5:11010`, `udp://home.example.com:11010` | Any reachable node in the network; bare `host:port` is treated as `tcp://`. Multiple entries raise availability. |
 | Network name | `my-home` | Must match on every node. Pick something unlikely to collide. |
-| Network secret | `correct-horse-battery` | Must match on every node. Stored in the OS credential store (Keychain / DPAPI), never in plain settings. |
+| Network secret | `correct-horse-battery` | Must match on every node. Stored in a user-owned `0600` file beside `settings.json` (macOS) or an ACL-protected sidecar (Windows), and passed to the node as an environment value - never in plain settings or in argv. The config-server token is kept the same way. |
 | Virtual IPv4 | `10.126.126.41` | Auto-assigned **stably** from the machine ID inside your subnet, so the QR code/link survives restarts. Editable. |
 | Subnet | `10.126.126.0/24` | The range the address is picked from, and the WebRTC/HTTP allowlist base. |
 

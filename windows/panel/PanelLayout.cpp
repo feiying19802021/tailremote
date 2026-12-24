@@ -565,11 +565,11 @@ void render(bool forceLayout) {
     set(FooterVersion, L"v" + tv::i18n::toWide(tv::updater::currentVersion()));
     if (getenv("TAILREMOTE_UI_DEBUG")) {
         wchar_t dbg[256];
-        swprintf(dbg, 256, L"DBG inflight=%d desired=%d etOn=%d reach=%d urlEmpty=%d tab=%d err=%ls",
+        swprintf(dbg, 256, L"DBG inflight=%d desired=%d etOn=%d reach=%d urlEmpty=%d tab=%d err=%ls pump=%d send=%d done=%d",
                  etToggleInFlight ? 1 : 0, desiredEtEnabled.has_value() ? 1 : 0,
                  model.easyTierEnabled ? 1 : 0, model.reachable ? 1 : 0,
                  model.url.empty() ? 1 : 0, int(shareTab),
-                 model.easyTierError.empty() ? L"-" : model.easyTierError.c_str());
+                 model.easyTierError.empty() ? L"-" : model.easyTierError.c_str(), gDbgPumpRuns, gDbgSendAttempts, gDbgStepDone);
         set(FooterVersion, dbg);
     }
     const bool nextFooterIcon = dialogs.updateApplyBusy || model.updateState != "idle";

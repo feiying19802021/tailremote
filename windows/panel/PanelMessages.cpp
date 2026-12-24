@@ -1,3 +1,4 @@
+extern int gDbgPumpRuns, gDbgSendAttempts, gDbgStepDone;
 #include "PanelState.h"
 #include "WinFs.h"
 
@@ -345,6 +346,7 @@ LRESULT handlePanelAppMessage(HWND w, UINT msg, WPARAM a, LPARAM b) {
     }
     case easyTierToggleStepDone: {
         std::unique_ptr<std::wstring> err((std::wstring *)b);
+        ++gDbgStepDone;
         etToggleInFlight = false;
         if (!window || !IsWindow(w))
             return 0;

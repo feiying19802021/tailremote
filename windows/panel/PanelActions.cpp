@@ -343,7 +343,9 @@ void pumpEasyTierToggleQueue() {
     desiredEtEnabled.reset();
     etToggleInFlight = true;
     HWND owner = window;
+    ++gDbgPumpRuns;
     std::thread([owner, target] {
+        ++gDbgSendAttempts;
         auto doc = tv::MutJsonDoc::object();
         doc.root().set("enabled", target);
         auto err = panel::updateEasyTier(doc.dump());
@@ -353,6 +355,7 @@ void pumpEasyTierToggleQueue() {
     }).detach();
 }
 
+int gDbgPumpRuns = 0, gDbgSendAttempts = 0, gDbgStepDone = 0;
 void toggleEasyTierOptimistic(bool next) {
     model.easyTierEnabled = next;
     model.easyTierError.clear();

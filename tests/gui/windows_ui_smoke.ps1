@@ -655,7 +655,9 @@ function Start-IsolatedPanel {
     $proc = [System.Diagnostics.Process]::Start($psi)
     if (-not $proc) { throw "Failed to launch $ExePath --panel" }
     try {
-        $hwnd = Wait-Until -Label 'TailRemote.NativePanel window' -TimeoutMs 5000 -Condition {
+        # Cold runners now unpack a ~14 MB bundle (EasyTier included), so the first
+        # window can appear well after the old 5 s budget; keep the wait generous.
+        $hwnd = Wait-Until -Label 'TailRemote.NativePanel window' -TimeoutMs 20000 -Condition {
             if ($proc.HasExited) {
                 throw "TailRemote.exe exited prematurely during startup (exit code 0x$($proc.ExitCode.ToString('X8')))"
             }

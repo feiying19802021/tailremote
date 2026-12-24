@@ -600,6 +600,7 @@ public sealed class MockHostServer : IDisposable {
                     }
                 }
 
+                System.IO.File.AppendAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "tr-smoke-res.log"), path + "|" + body + "|code=" + code.ToString() + "\n");
                 byte[] payload = Encoding.UTF8.GetBytes(json);
                 string statusText = code == 200 ? "OK" : code == 403 ? "Forbidden" : code == 503 ? "Service Unavailable" : "Not Found";
                 string respHead = "HTTP/1.1 " + code + " " + statusText + "\r\n" +
@@ -790,7 +791,7 @@ try {
         } | Out-Null
     } catch {
         $dbgS = $uia.Snapshot($hwnd)
-        Write-Output ("[debug] reqlog: " + ((Get-Content (Join-Path $env:TEMP 'tr-smoke-req.log') -ErrorAction SilentlyContinue | Where-Object { $_ -like '*easytier*' }) -join ' ## '))
+        Write-Output ("[debug] reqlog: " + ((Get-Content (Join-Path $env:TEMP 'tr-smoke-res.log') -ErrorAction SilentlyContinue | Select-Object -Last 6) -join ' ## '))
         Write-Output ("[debug] et-off: serverEasyTierEnabled=" + $server.EasyTierEnabled + " cfgReqs=" + $server.EasyTierConfigCount + " etToggleEnabled=" + $(if ($dbgS.ContainsKey('EtToggle')) { $dbgS['EtToggle'].Enabled } else { 'absent' }) + " etToggleState=" + $(if ($dbgS.ContainsKey('EtToggle')) { $dbgS['EtToggle'].ToggleState } else { -1 }) + " footer=" + $(if ($dbgS.ContainsKey('FooterVersion')) { $dbgS['FooterVersion'].Name } else { 'absent' }) + " keys=" + ($dbgS.Keys -join ','))
         throw
     }

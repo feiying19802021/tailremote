@@ -730,7 +730,7 @@ try {
             $script:uiaSnap = $s
             if ($s.ContainsKey('Login') -and $s['Login'].Enabled -and
                 $s.ContainsKey('Copy') -and $s['Copy'].Enabled -and
-                $s.ContainsKey('Peer:studio.example.test')) {
+                $s.ContainsKey('Peer:10.126.126.9')) {
                 return $s
             }
             return $null

@@ -570,8 +570,7 @@ public sealed class MockHostServer : IDisposable {
                             if (body.Contains("\"enabled\":true")) EasyTierEnabled = true;
                             else if (body.Contains("\"enabled\":false")) EasyTierEnabled = false;
                             if (body.Contains("\"rotateToken\":true")) RotateCount++;
-                            json = "{\"ok\":true,\"enabled\":" + (EasyTierEnabled ? "true" : "false") +
-                                ",\"mode\":\"manual\",\"code\":\"" + (EasyTierEnabled ? "" : "disabled") + "\"}";
+                            json = EasyTierEnabled ? "{\"ok\":true}" : "not-json";
                         } else if (path == "/api/direct") {
                             if (body.Contains("\"enabled\":true")) DirectEnabled = true;
                             else if (body.Contains("\"enabled\":false")) DirectEnabled = false;

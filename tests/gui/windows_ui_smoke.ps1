@@ -654,6 +654,7 @@ function Start-IsolatedPanel {
     $psi = [System.Diagnostics.ProcessStartInfo]::new($ExePath, '--panel')
     $psi.UseShellExecute = $false
     $psi.EnvironmentVariables['TAILREMOTE_PANEL_PORT'] = "$Port"
+    $psi.EnvironmentVariables['TAILREMOTE_UI_DEBUG'] = '1'
     $proc = [System.Diagnostics.Process]::Start($psi)
     if (-not $proc) { throw "Failed to launch $ExePath --panel" }
     try {
@@ -788,7 +789,7 @@ try {
         } | Out-Null
     } catch {
         $dbgS = $uia.Snapshot($hwnd)
-        Write-Output ("[debug] et-off: serverEasyTierEnabled=" + $server.EasyTierEnabled + " cfgReqs=" + $server.EasyTierConfigCount + " etToggleEnabled=" + $(if ($dbgS.ContainsKey('EtToggle')) { $dbgS['EtToggle'].Enabled } else { 'absent' }) + " etToggleState=" + $(if ($dbgS.ContainsKey('EtToggle')) { $dbgS['EtToggle'].ToggleState } else { -1 }) + " keys=" + ($dbgS.Keys -join ','))
+        Write-Output ("[debug] et-off: serverEasyTierEnabled=" + $server.EasyTierEnabled + " cfgReqs=" + $server.EasyTierConfigCount + " etToggleEnabled=" + $(if ($dbgS.ContainsKey('EtToggle')) { $dbgS['EtToggle'].Enabled } else { 'absent' }) + " etToggleState=" + $(if ($dbgS.ContainsKey('EtToggle')) { $dbgS['EtToggle'].ToggleState } else { -1 }) + " footer=" + $(if ($dbgS.ContainsKey('FooterVersion')) { $dbgS['FooterVersion'].Name } else { 'absent' }) + " keys=" + ($dbgS.Keys -join ','))
         throw
     }
 

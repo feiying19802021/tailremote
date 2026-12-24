@@ -791,7 +791,7 @@ try {
         } | Out-Null
     } catch {
         $dbgS = $uia.Snapshot($hwnd)
-        Write-Output ("[debug] reqlog: " + (((Get-Content (Join-Path $env:TEMP 'tr-smoke-req.log') -ErrorAction SilentlyContinue | Where-Object { $_ -like 'ETLOG|*' }) + (Get-Content (Join-Path $env:TEMP 'tr-smoke-res.log') -ErrorAction SilentlyContinue | Select-Object -Last 12)) -join ' ## '))
+        Write-Output ("[debug] reqlog: " + (((Get-Content (Join-Path $env:TEMP 'tr-smoke-req.log') -ErrorAction SilentlyContinue | Where-Object { $_ -like 'ETLOG|*' }) + (Get-Content (Join-Path $env:TEMP 'tr-smoke-res.log') -ErrorAction SilentlyContinue | Where-Object { $_ -notlike '/api/status|*' })) -join ' ## '))
         Write-Output ("[debug] et-off: serverEasyTierEnabled=" + $server.EasyTierEnabled + " cfgReqs=" + $server.EasyTierConfigCount + " etToggleEnabled=" + $(if ($dbgS.ContainsKey('EtToggle')) { $dbgS['EtToggle'].Enabled } else { 'absent' }) + " etToggleState=" + $(if ($dbgS.ContainsKey('EtToggle')) { $dbgS['EtToggle'].ToggleState } else { -1 }) + " footer=" + $(if ($dbgS.ContainsKey('FooterVersion')) { $dbgS['FooterVersion'].Name } else { 'absent' }) + " keys=" + ($dbgS.Keys -join ','))
         throw
     }

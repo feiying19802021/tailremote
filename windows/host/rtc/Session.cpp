@@ -68,7 +68,9 @@ Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCu
     cfg.min_bitrate_bps = 300000u;
     cfg.max_bitrate_bps = static_cast<uint32_t>(std::max(300000, maxBitrate_));
     cfg.mtu = 1200u;
-    cfg.tailscale_only = 1;
+    // Overlay-only mode is enabled in answer() once the EasyTier allowlist is
+    // installed (tailrtc rejects every peer address while the list is empty).
+    cfg.overlay_only = 0;
 
     transport_ = tailrtc_create(&cfg);
     if (!transport_) {
@@ -256,7 +258,8 @@ void Session::syncAudioLocked(bool wantAudio) {
 bool Session::answer(const std::string& offer, const std::string& ip, bool audio,
                      std::string& sdpOut, std::string& errOut,
                      const std::string& codec, const std::string& preferredCodec, bool direct,
-                     int hevcLevel, int maxWidth, int maxHeight, bool hdr) {
+                     int hevcLevel, int maxWidth, int maxHeight, bool hdr,
+                     const std::vector<std::string>& overlayCidrs) {
     std::lock_guard lock(negotiation_);
     if (!transport_) {
         errOut = "Session is closed";
@@ -264,7 +267,7 @@ bool Session::answer(const std::string& offer, const std::string& ip, bool audio
     }
     if (ip.empty()) {
         errOut = direct ? "No local network interface IP available"
-                        : "No Tailscale IPv4 address available";
+                        : "No EasyTier IPv4 address available";
         return false;
     }
 
@@ -307,8 +310,24 @@ bool Session::answer(const std::string& offer, const std::string& ip, bool audio
 
         tailrtc_set_preferred_codec(transport_, wantH265 ? "H265" : "H264");
         tailrtc_set_prefer_h265_main10(transport_, wantMain10 ? 1 : 0);
-        const bool tailscaleOnly = !direct && ip != "127.0.0.1" && ip != "::1";
-        tailrtc_set_tailscale_only(transport_, tailscaleOnly ? 1 : 0);
+        const bool overlayOnly = !direct && ip != "127.0.0.1" && ip != "::1";
+        // Install the allowlist (assigned EasyTier subnet + peer /32s) before enabling
+        // overlay_only, so the SDP host candidate is the EasyTier virtual IPv4 and only
+        // overlay addresses can reach the media socket.
+        if (overlayOnly) {
+            if (overlayCidrs.empty()) {
+                errOut = "EasyTier overlay allowlist is empty";
+                return false;
+            }
+            std::vector<const char*> raw;
+            raw.reserve(overlayCidrs.size());
+            for (const auto& cidr : overlayCidrs) raw.push_back(cidr.c_str());
+            if (tailrtc_set_overlay_cidrs(transport_, raw.data(), static_cast<int>(raw.size())) != 0) {
+                errOut = "Invalid EasyTier overlay allowlist";
+                return false;
+            }
+        }
+        tailrtc_set_overlay_only(transport_, overlayOnly ? 1 : 0);
         tailrtc_set_bitrate_limits(transport_, 300000u, static_cast<uint32_t>(std::max(300000, maxBitrate_)));
 
         int rc = tailrtc_handle_offer(transport_, offer.c_str(), hostIps, 1,

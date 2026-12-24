@@ -1,0 +1,36 @@
+{
+  "version": "2.6.4",
+  "comment": "EasyTier binaries shipped inside TailRemote. sha256 is the hash of the whole release ASSET (the .tar.xz / .zip), verified by scripts/easytier/fetch.{sh,ps1} at build time, which stage only the listed members. Bumping the version means re-hashing every asset. This file is the build-time pin, not a runtime gate: at run time the host accepts a bundled tool only if it carries our Developer ID team signature, and the root service execs only its own root-owned copy under /usr/local/libexec/tailremote (Windows: the service\u0027s Program Files copy). The file ships in the bundle so an install can be audited for which EasyTier version it carries.",
+  "targets": {
+    "macos-aarch64": {
+      "asset": "easytier-macos-aarch64-v2.6.4.zip",
+      "url": "https://github.com/EasyTier/EasyTier/releases/download/v2.6.4/easytier-macos-aarch64-v2.6.4.zip",
+      "sha256": "4be1882d1aa36d31c1d6ba0596f2cf8a097e371f8da124212324b2e0f8df7e4b",
+      "files": [
+        "easytier-macos-aarch64/easytier-core",
+        "easytier-macos-aarch64/easytier-cli"
+      ]
+    },
+    "macos-x86_64": {
+      "asset": "easytier-macos-x86_64-v2.6.4.zip",
+      "url": "https://github.com/EasyTier/EasyTier/releases/download/v2.6.4/easytier-macos-x86_64-v2.6.4.zip",
+      "sha256": "89fc28a6e6995259d76ce3f11775220e8a21c760e94df91a6a9db30a69b6982e",
+      "files": [
+        "easytier-macos-x86_64/easytier-core",
+        "easytier-macos-x86_64/easytier-cli"
+      ]
+    },
+    "windows-x86_64": {
+      "asset": "easytier-windows-x86_64-v2.6.4.zip",
+      "url": "https://github.com/EasyTier/EasyTier/releases/download/v2.6.4/easytier-windows-x86_64-v2.6.4.zip",
+      "sha256": "27af91e270e554709b048bd32327fefd2dfce5062ae1e8701af7550c6f525f84",
+      "files": [
+        "easytier-windows-x86_64/easytier-core.exe",
+        "easytier-windows-x86_64/easytier-cli.exe",
+        "easytier-windows-x86_64/wintun.dll",
+        "easytier-windows-x86_64/Packet.dll",
+        "easytier-windows-x86_64/WinDivert64.sys"
+      ]
+    }
+  }
+}

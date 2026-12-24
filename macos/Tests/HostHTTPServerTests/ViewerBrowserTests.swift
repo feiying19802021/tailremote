@@ -3,7 +3,7 @@ import XCTest
 @testable import TailRemote
 
 final class ViewerBrowserTests: XCTestCase {
-    private let testURL = URL(string: "https://peer.tailnet.ts.net:7443")!
+    private let testURL = URL(string: "http://10.126.126.7:7443")!
 
     private func appURL(_ name: String) -> URL {
         URL(fileURLWithPath: "/Applications/\(name).app")

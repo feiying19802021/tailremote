@@ -30,4 +30,12 @@ foreach($doc in @('LICENSE','THIRD_PARTY_LICENSES.md')){
     $docPath=Join-Path $root $doc
     if(Test-Path -LiteralPath $docPath){Copy-Item -LiteralPath $docPath -Destination $out -Force}
 }
+# Stage the pinned EasyTier node binaries next to TailRemote.exe. The installer
+# payload and the runtime hash check both read them from here.
+& "$root\scripts\easytier\fetch.ps1" -Target 'windows-x86_64' -Dest $out | Out-Host
+$easytierPin=Get-Content -LiteralPath (Join-Path $root 'shared\easytier\version.json') -Raw | ConvertFrom-Json
+foreach($member in @($easytierPin.targets.'windows-x86_64'.files)){
+    $name=Split-Path $member -Leaf
+    if(!(Test-Path -LiteralPath (Join-Path $out $name))){throw "EasyTier staging failed: $name is missing from $out"}
+}
 Write-Output $out

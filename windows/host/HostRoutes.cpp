@@ -1,6 +1,7 @@
 #include "HostInternal.h"
 #include "DisplayModes.h"
 #include "media/DesktopSync.h"
+#include "Preferences.h"
 #include "Service.h"
 #include "VirtualDisplay.h"
 #include "WakeOnLAN.h"
@@ -164,25 +165,31 @@ void writeUpdateStatus(MutJsonVal out, const updater::RemoteSnapshot& s) {
     }
 }
 
-void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
+void registerCommonRoutes(http::Server& srv, ListenerMode mode, HostState& state) {
     auto& test = state.test;
     auto& physicalModes = state.physicalModes;
     auto& web = state.web;
     auto& local = state.local;
     auto& available = state.available;
     auto& mutex = state.mutex;
-    auto& net = state.net;
+    auto& overlay = state.overlay;
+    auto& easyCfg = state.easyCfg;
     auto& rtc = state.rtc;
     auto& transfer = state.transfer;
     auto& updaterMgr = state.updaterMgr;
     auto& sessions = state.sessions;
     auto& directCfg = state.directCfg;
     auto& directError = state.directError;
+    auto& overlayError = state.overlayError;
     auto& lastSessionError = state.lastSessionError;
     auto& lastSessionErrorAtMs = state.lastSessionErrorAtMs;
     auto& restorePending = state.restorePending;
     auto& idleSince = state.idleSince;
-    auto ownerOf = [isDirect](const Req& r) { return isDirect ? directPeerIP(r) : peerIP(r); };
+    // Every listener identifies its caller by the real socket address; forwarded
+    // headers are not consulted anywhere.
+    auto ownerOf = [](const Req& r) { return socketPeerIP(r); };
+    const bool isDirect = mode == ListenerMode::Direct;
+    const bool isOverlay = mode == ListenerMode::Overlay;
     auto writeLanList = [](MutJsonVal arr, const std::vector<LanInterface>& lans) {
         for (const auto& iface : lans) {
             auto row = arr.pushObj();
@@ -206,7 +213,16 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
                   .set("name", deviceName())
                   .set("deviceType", deviceType())
                   .set("viewing", viewing);
-        if (!isDirect) {
+        // Pairing gate (mirrors the macOS host): the mesh identity probe must not hand every
+        // physical NIC's MAC to whoever guesses the virtual IP. Loopback (panel/CLI) and any mesh
+        // address that has proven the passcode - including this very request, the gate runs before
+        // routing - do see it.
+        bool lanVisible = false;
+        {
+            std::lock_guard lock(mutex);
+            lanVisible = local(r) || overlayPairedLocked(state, caller);
+        }
+        if (!isDirect && lanVisible) {
             writeLanList(doc.root().addArr("lan"), wol::activeLanInterfaces());
         }
         reply(res, doc);
@@ -216,11 +232,20 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         auto payload = doc.root();
         const bool hostLocal = !isDirect && local(r);
         auto outputs = available();
-        std::lock_guard lock(mutex);
+        std::string overlayUrl, overlayCode, overlayErr;
+        {
+            std::lock_guard lock(mutex);
+            if (!overlay.ip.empty() && overlay.running) {
+                overlayUrl = hostLocal ? easytier::overlayShareURL(overlay.ip, easyCfg.shareToken)
+                                       : easytier::overlayBaseURL(overlay.ip);
+            }
+            overlayCode = overlay.code;
+            overlayErr = overlay.error;
+        }
         payload.set("name", deviceName())
                .set("platform", "windows")
                .set("deviceType", deviceType())
-               .set("url", net.authority.empty() ? std::string() : "https://" + net.authority)
+               .set("url", overlayUrl)
                .set("screenRecording", !outputs.empty())
                .set("accessibility", true);
         auto codecs = payload.addArr("codecs");
@@ -228,6 +253,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         codecs.push("H264");
         payload.set("sameDevice", hostLocal && !test)
                .set("localSettings", hostLocal);
+        std::lock_guard lock(mutex);
         auto screens = payload.addArr("displays");
         for (auto& d : outputs) {
             auto row = screens.pushObj();
@@ -241,7 +267,8 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         }
         const auto vddState = vdd::queryDriverState();
         payload.set("connections", static_cast<uint64_t>(sessions.size()))
-               .set("networkError", net.error)
+               .set("networkError", overlayErr)
+               .set("networkErrorCode", overlayCode)
                .set("launchAtLogin", launchAtLogin())
                .set("remoteUnlock", serviceInstalled())
                .set("displayModes", physicalModes)
@@ -265,11 +292,10 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
             if (!d.capture.empty()) item.set("capture", d.capture);
             if (!d.colorConvert.empty()) item.set("colorConvert", d.colorConvert);
             if (!active.direct) {
-                for (const auto& peer : net.peers) {
-                    if (std::find(peer.ips.begin(), peer.ips.end(), active.owner) != peer.ips.end()) {
+                for (const auto& peer : overlay.peers) {
+                    if (peer.ipv4 == active.owner) {
                         if (!peer.id.empty()) item.set("peerId", peer.id);
-                        if (!peer.curAddr.empty()) item.set("networkPath", "direct");
-                        else if (!peer.relay.empty()) item.set("networkPath", "relay:" + peer.relay);
+                        if (!peer.networkPath.empty()) item.set("networkPath", peer.networkPath);
                         break;
                     }
                 }
@@ -296,6 +322,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         }
         writeUpdateStatus(payload.addObj("update"), updaterMgr.snapshot());
         writeDirectStatus(payload.addObj("direct"), directCfg, directError, hostLocal);
+        easytier::writeOverlayStatus(payload.addObj("easytier"), easyCfg, overlay, hostLocal, overlayError);
         const auto localLans = wol::activeLanInterfaces();
         writeLanList(payload.addArr("lan"), localLans);
         if (!isDirect && !localLans.empty()) {
@@ -308,8 +335,8 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
                 for (const auto& entry : cached) {
                     bool isOnline = false;
                     std::string lastSeen;
-                    for (const auto& p : net.peers) {
-                        if (p.id == entry.id || (!entry.dns.empty() && p.dns == entry.dns)) {
+                    for (const auto& p : overlay.peers) {
+                        if (p.id == entry.id || (!entry.ipv4.empty() && p.ipv4 == entry.ipv4)) {
                             if (p.online) {
                                 isOnline = true;
                             } else {
@@ -353,8 +380,22 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         auto doc = buildStatusDoc(r);
         reply(res, doc);
     });
-    srv.Post("/api/wake", [&, isDirect](const Req& r, Res& res) {
-        if (isDirect) return replyError(res, "Tailnet access required.", 403);
+    // `isDirect`/`isOverlay` must be captured by value: they are locals of this registration
+    // function, and a by-reference capture would read dead stack after it returns (the wake route
+    // is where that first showed up - the refusal depended on whatever the freed slot happened to
+    // hold). The state aliases above (`auto& mutex = state.mutex;`) are different: they are rebound
+    // once per registration and read through to members, which is the file's existing pattern.
+    srv.Post("/api/wake", [&, isDirect, isOverlay](const Req& r, Res& res) {
+        // Wake-on-LAN only happens from a machine that shares the target's LAN. The
+        // cross-host relay rode on the removed tailscale-HTTPS peer hop and is
+        // deferred for EasyTier, so remote listeners get an explicit refusal.
+        if (isDirect || isOverlay) {
+            auto out = MutJsonDoc::object();
+            out.root().set("error", "Wake-on-LAN relay is not available in EasyTier mode.")
+                   .set("code", "wake-relay-unavailable");
+            reply(res, out, 403);
+            return;
+        }
         auto bodyDoc = parseBody(r.body);
         if (!bodyDoc || !bodyDoc.root().isObject()) {
             return replyError(res, "Invalid JSON body.", 400);
@@ -366,25 +407,14 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
             auto cached = wol::findCachedPeer(peerQuery);
             auto targetInterfaces = wol::resolveInterfaces(peerQuery, cached ? &*cached : nullptr);
             if (!targetInterfaces.empty()) {
-                std::vector<TailnetPeer> peersSnap;
-                {
-                    std::lock_guard lock(mutex);
-                    peersSnap = net.peers;
+                auto wr = wol::wakeInterfaces(targetInterfaces, {}, deviceName());
+                if (!wr.ok) {
+                    auto out = MutJsonDoc::object();
+                    out.root().set("error", wr.error);
+                    if (!wr.code.empty()) out.root().set("code", wr.code);
+                    reply(res, out, wr.httpStatus);
+                    return;
                 }
-                const auto localLans = wol::activeLanInterfaces();
-                bool hasLocalMatch = false;
-                for (const auto& iface : targetInterfaces) {
-                    if (wol::matchesSubnet(localLans, iface.subnet, iface.ip)) {
-                        hasLocalMatch = true;
-                        break;
-                    }
-                }
-                std::vector<TailnetPeer> onlinePeers;
-                if (!hasLocalMatch) {
-                    onlinePeers = availableDesktops(peersSnap);
-                }
-                auto wr = wol::wakeInterfaces(targetInterfaces, {}, onlinePeers, deviceName());
-                if (!wr.ok) return replyError(res, wr.error, wr.httpStatus);
                 auto out = MutJsonDoc::object();
                 out.root().set("ok", true).set("mac", wr.mac).set("via", wr.via).set("relayed", wr.relayed);
                 reply(res, out);
@@ -642,7 +672,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
     });
     srv.Get("/api/displays/{id}/modes",displayModeRoute);
     srv.Post("/api/displays/{id}/mode",displayModeRoute);
-    registerSessionRoutes(srv, isDirect, state);
+    registerSessionRoutes(srv, mode, state);
     srv.Get("/icon-180.png", [web](const Req&, Res& res){
         if (res.file(fs::join(web, L"icon-180.png"), "image/png")) return;
         auto png = cachedAppleTouchIconPng();
@@ -651,15 +681,19 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         res.set_header("Cache-Control", "public, max-age=86400");
     });
     auto serveIndexHtml = [&, web, isDirect, buildStatusDoc](const Req& r, Res& res) {
-        bool allowInline = !isDirect;
-        if (isDirect) {
-            std::string tok;
-            { std::lock_guard lock(mutex); tok = directCfg.token; }
-            auto sc = res.headers.find("Set-Cookie");
-            bool bootstrapped = (sc != res.headers.end() && sc->second.find("Max-Age=0") == std::string::npos);
-            allowInline = bootstrapped || isDirectCookieValid(r, tok);
-        }
-        if (allowInline && r.method == "GET") {
+        /*
+         * The inlined status document carries the LAN interface list (MACs + broadcast
+         * addresses), wakeable-peer MACs, device/display rows and the EasyTier section, so it is
+         * inlined only once THIS connection has proved the passcode: either the /t/<token>
+         * redirect just set the cookie, or the cookie validates. Network membership alone (the
+         * overlay peer gate) is not enough - see the accepted "overlay neighbour AND token" rule.
+         */
+        std::string tok;
+        { std::lock_guard lock(mutex); tok = isDirect ? directCfg.token : easyCfg.shareToken; }
+        auto sc = res.headers.find("Set-Cookie");
+        bool bootstrapped = (sc != res.headers.end() && sc->second.find("Max-Age=0") == std::string::npos);
+        const bool allowInline = (bootstrapped || isDirectCookieValid(r, tok)) && r.method == "GET";
+        if (allowInline) {
             std::string html = readSmallFile(fs::join(web, L"index.html"));
             auto pos = html.find("<script");
             if (!html.empty() && pos != std::string::npos) {

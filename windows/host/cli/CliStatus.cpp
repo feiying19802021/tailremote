@@ -1,6 +1,7 @@
 #include "CliInternal.h"
 #include "DirectNetwork.h"
-#include "Tailnet.h"
+#include "EasyTier.h"
+#include "Preferences.h"
 #include "media/VirtualDisplayPolicy.h"
 #include <windows.h>
 #include <algorithm>
@@ -17,25 +18,28 @@ struct PeerDiscovery {
 
 PeerDiscovery discoverPeerLines() {
     PeerDiscovery out;
-    auto res = readTailnet();
-    if (!res.ok()) {
-        out.error = res.error.empty() ? "Could not query Tailscale." : res.error;
+    // The CLI never starts the child: it queries the RPC portal the TailRemote service
+    // already owns, then validates neighbours with the TailRemote device probe.
+    const auto cfg = easytier::load();
+    if (!cfg.enabled) {
+        out.error = "EasyTier is disabled. Run `tailremote easytier on`.";
         return out;
     }
-    auto found = availableDesktops(res.net.peers);
-    for (const auto& peer : found) {
-        if (peer.dns.empty()) continue;
-        std::string name = peer.name.empty() ? peer.dns : peer.name;
-        std::string meta;
-        if (!peer.os.empty()) meta += peer.os + ", ";
-        meta += "online";
+    easytier::Access access;
+    auto overlay = easytier::readOverlay(cfg, nullptr, access, easytier::machineIdentity());
+    if (!overlay.running) out.error = overlay.error;
+    if (overlay.ip.empty() && out.error.empty()) out.error = "EasyTier has no virtual IPv4 address.";
+    for (const auto& peer : availableOverlayPeers(overlay.peers, nullptr)) {
+        if (peer.ipv4.empty()) continue;
+        std::string name = peer.name.empty() ? peer.ipv4 : peer.name;
+        std::string meta = peer.available ? "online" : "offline";
         std::string route = peer.networkPath;
         if (peer.latencyMs) {
             if (!route.empty()) route += " ";
             route += std::to_string(*peer.latencyMs) + "ms";
         }
         if (!route.empty()) meta += ", " + route;
-        out.lines.push_back(name + " (" + meta + "): https://" + peer.dns + ":7443");
+        out.lines.push_back(name + " (" + meta + "): " + easytier::overlayBaseURL(peer.ipv4));
     }
     return out;
 }
@@ -57,6 +61,56 @@ std::string windowsVersionString() {
 
 } // namespace
 
+void printEasyTierSection(JsonVal status) {
+    auto et = status["easytier"];
+    if (!et.isObject()) {
+        std::fputs("EasyTier: not reported by this host\n", stdout);
+        return;
+    }
+    if (!et.boolean("enabled", false)) {
+        std::fputs("EasyTier: disabled\n", stdout);
+        return;
+    }
+    std::fprintf(stdout, "EasyTier: %s (mode=%s", et.boolean("running", false) ? "running" : "not running",
+                 et.str("mode", "manual").c_str());
+    if (et.str("mode") == "configServer") {
+        std::fprintf(stdout, ", server=%s", et.str("configServerUrl").c_str());
+    } else if (!et.str("networkName").empty()) {
+        std::fprintf(stdout, ", network=%s", et.str("networkName").c_str());
+    }
+    if (!et.str("subnet").empty()) std::fprintf(stdout, ", subnet=%s", et.str("subnet").c_str());
+    if (!et.str("version").empty()) std::fprintf(stdout, ", core=%s", et.str("version").c_str());
+    std::fputs(")\n", stdout);
+    std::fprintf(stdout, "  address: %s\n",
+                 et.str("virtualIpv4").empty() ? "(none yet)" : et.str("virtualIpv4").c_str());
+    if (!et.str("autoIpv4").empty()) std::fprintf(stdout, "  assigned: %s\n", et.str("autoIpv4").c_str());
+    if (!et.str("url").empty()) std::fprintf(stdout, "  url: %s\n", et.str("url").c_str());
+    const int peers = et.i32("peers", 0);
+    if (peers <= 0) {
+        std::fputs("  peers: none (join this EasyTier network from another device)\n", stdout);
+    } else {
+        std::fprintf(stdout, "  peers: %d\n", peers);
+        et["peerList"].forEachArray([](JsonVal p) {
+            if (!p.isObject()) return;
+            std::vector<std::string> meta;
+            if (!p.str("cost").empty()) meta.push_back("cost=" + p.str("cost"));
+            if (p["latencyMs"].isNum()) meta.push_back(std::to_string(p.i32("latencyMs", 0)) + "ms");
+            if (!p.str("loss").empty()) meta.push_back("loss=" + p.str("loss"));
+            if (!p.str("tunnel").empty()) meta.push_back("tunnel=" + p.str("tunnel"));
+            if (!p.str("nat").empty()) meta.push_back("nat=" + p.str("nat"));
+            if (!p.str("networkPath").empty()) meta.push_back(p.str("networkPath"));
+            std::string joined;
+            for (size_t i = 0; i < meta.size(); ++i) {
+                if (i) joined += ", ";
+                joined += meta[i];
+            }
+            std::fprintf(stdout, "  - %s (%s)%s%s\n", p.str("hostname").c_str(), p.str("ipv4").c_str(),
+                         joined.empty() ? "" : ", ", joined.c_str());
+        });
+    }
+    if (!et.str("error").empty()) std::fprintf(stdout, "  note: %s\n", et.str("error").c_str());
+}
+
 int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
     auto status = statusDoc.root();
     std::string url = status.str("url");
@@ -67,6 +121,11 @@ int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
     std::string availableVersion = updateObj.str("available");
     auto displays = status["displays"];
     auto directObj = status["direct"];
+    auto easyTierObj = status["easytier"];
+    const bool easyTierRunning = easyTierObj.boolean("running", false);
+    const bool easyTierEnabled = easyTierObj.boolean("enabled", false);
+    const std::string easyTierErr = easyTierObj.str("error");
+    const std::string overlayUrl = easyTierObj.str("url");
     const bool directEnabled = directObj.boolean("enabled", false);
     const std::string directErr = directObj.str("error");
     const bool directListening = directObj.boolean("listening", directEnabled && directErr.empty());
@@ -76,8 +135,12 @@ int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
     if (url.empty() && !directReady) {
         if (directEnabled && !directErr.empty()) {
             actions.push_back(directErr);
+        } else if (!easyTierEnabled) {
+            actions.push_back("Enable EasyTier (`tailremote easytier on`) or Direct Network (`tailremote direct on`).");
         } else {
-            actions.push_back(netErr.empty() ? "Connect Tailscale and enable HTTPS on your tailnet." : netErr);
+            actions.push_back(netErr.empty()
+                                  ? "Join the same EasyTier network from the other device and wait for its peer address."
+                                  : netErr);
         }
     }
     if (!displays.isArray() || displays.size() == 0) {
@@ -100,17 +163,18 @@ int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
             }
         });
         if (anyRelayed) {
-            std::string derp = "DERP";
+            std::string relay = "EasyTier relay";
             if (!relayedRegions.empty()) {
-                derp += " (";
+                relay += " (";
                 for (size_t i = 0; i < relayedRegions.size(); ++i) {
-                    if (i > 0) derp += ", ";
-                    derp += relayedRegions[i];
+                    if (i > 0) relay += ", ";
+                    relay += relayedRegions[i];
                 }
-                derp += ")";
+                relay += ")";
             }
-            hints.push_back("Active session is relayed via " + derp +
-                            ". Run `tailscale netcheck` and check proxy bypass (Tailscale app, 100.64.0.0/10, fd7a:115c:a1e0::/48), IPv6, or router UPnP/NAT-PMP.");
+            hints.push_back("Active session is relayed via " + relay +
+                            ". Check `easytier-cli peer` (cost/latency), `easytier-cli route` and `easytier-cli stun`; "
+                            "a p2p tunnel usually needs UPnP/NAT-PMP or a public node in the network.");
         }
     }
 
@@ -157,6 +221,10 @@ int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
     }
     std::fprintf(stdout, "Status:   %s\n", ready ? "Ready" : "Action required");
     std::fprintf(stdout, "URL:      %s\n", url.empty() ? "(unavailable)" : url.c_str());
+    printEasyTierSection(status);
+    if (easyTierRunning && !easyTierErr.empty()) {
+        std::fprintf(stdout, "EasyTierNote: %s\n", easyTierErr.c_str());
+    }
     if (directEnabled) {
         auto d = status["direct"];
         std::fprintf(stdout, "Direct:   enabled (port %d)\n", d.i32("port", int(DirectConfig::kDefaultPort)));

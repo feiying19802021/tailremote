@@ -82,6 +82,15 @@ cp Packaging/com.reddawn.tailremote.daemon.plist "$app/Contents/Library/LaunchDa
 cp "$products/TailRemote" "$app/Contents/MacOS/"
 rsync -a --delete ../web/ "$app/Contents/Resources/Web/"
 
+# Ship the pinned EasyTier node binaries inside the bundle. fetch.sh verified the
+# release asset's sha256 against ../shared/easytier/version.json when it staged them;
+# at run time the root LaunchDaemon execs only its own root-owned copy under
+# /usr/local/libexec/tailremote, re-staging it whenever the bundle copy changes and
+# refusing any binary that is not signed by our Developer ID team. The pin travels
+# with the app so an installer can audit which EasyTier version it carries.
+easytier_target="macos-$( [[ "$arch" == "arm64" ]] && printf aarch64 || printf "$arch" )"
+../scripts/easytier/fetch.sh --target "$easytier_target" --dest "$app/Contents/Resources/EasyTier"
+
 if [[ "$configuration" == "release" ]]; then
     # Served dynamically (180x180 PNG cached from TailRemote.icns) by Server.swift.
     rm -f "$app/Contents/Resources/Web/icon-180.png"
@@ -119,6 +128,13 @@ elif [[ "$identity" == "Developer ID Application:"* ]]; then
 else
     sign_flags+=(--timestamp=none)
 fi
+# Third-party EasyTier binaries must be signed before the enclosing bundle.
+for et_tool in easytier-core easytier-cli; do
+    et_path="$app/Contents/Resources/EasyTier/$et_tool"
+    if [[ -f "$et_path" ]]; then
+        codesign "${sign_flags[@]}" --identifier "com.reddawn.tailremote.$et_tool" "$et_path"
+    fi
+done
 codesign "${sign_flags[@]}" "$app"
 codesign --verify --deep --strict "$app"
 # Finder tracks the bundle's modification time when refreshing its icon.

@@ -66,11 +66,12 @@ enum PeerDiscovery {
     }
 
     static func checkControlDirection(
-        _ viewer: TSAccess.Node,
+        _ viewer: EasyTierAccess.Peer,
         switchDirection: Bool,
         completion: @escaping @Sendable (Error?) -> Void
     ) {
-        guard ["macOS", "windows", "linux"].contains(viewer.OS), let url = viewer.url else {
+        // EasyTier reports no peer OS, so any peer that answers the TailRemote API is a desktop.
+        guard let url = viewer.url else {
             completion(nil)
             return
         }
@@ -101,7 +102,7 @@ enum PeerDiscovery {
 
     @inline(never)
     private static func parseOnlinePeer(
-        data: Data, response: URLResponse, node: TSAccess.Node, url: URL,
+        data: Data, response: URLResponse, node: EasyTierAccess.Peer, url: URL,
         cached: CachedPeerWOL?, latencyMs: Int
     ) -> DesktopPeer? {
         guard (response as? HTTPURLResponse)?.statusCode == 200,
@@ -111,7 +112,7 @@ enum PeerDiscovery {
         let viewing = JSONObject.bool(dict, "viewing") ?? false
         let deviceType = dict["deviceType"] as? String
         let lan = ((dict["lan"] as? [[String: Any]]) ?? []).compactMap(LANInterface.init(dictionary:))
-        return DesktopPeer(id: node.ID, name: name, available: true,
+        return DesktopPeer(id: node.idString, name: name, available: true,
                            latencyMs: latencyMs, networkPath: node.activeNetworkPath,
                            viewing: viewing, deviceType: deviceType, url: url,
                            lan: lan.isEmpty ? (cached?.lan ?? []) : lan)
@@ -170,21 +171,20 @@ enum PeerDiscovery {
     }
 
     @inline(never)
-    private static func offlinePeer(node: TSAccess.Node, cached: CachedPeerWOL?, recent: [String: String]) -> DesktopPeer? {
-        let lastSeen = parseRFC3339(node.LastSeen)
+    private static func offlinePeer(node: EasyTierAccess.Peer, cached: CachedPeerWOL?, recent: [String: String]) -> DesktopPeer? {
         if let cached {
-            return DesktopPeer(id: node.ID, name: recent[node.ID] ?? cached.name, available: false,
-                               deviceType: cached.deviceType, url: node.url, lan: cached.lan, lastSeen: lastSeen)
+            return DesktopPeer(id: node.idString, name: recent[node.idString] ?? cached.name, available: false,
+                               deviceType: cached.deviceType, url: node.url, lan: cached.lan)
         }
-        return recent[node.ID].map { DesktopPeer(id: node.ID, name: $0, available: false, url: node.url, lastSeen: lastSeen) }
+        return recent[node.idString].map { DesktopPeer(id: node.idString, name: $0, available: false, url: node.url) }
     }
 
     @inline(never)
     private static func finalizeDiscoveredPeers(
-        probed: [DesktopPeer], latestNodes: [TSAccess.Node], wolCacheURL: URL
+        probed: [DesktopPeer], latestNodes: [EasyTierAccess.Peer], wolCacheURL: URL
     ) -> [DesktopPeer] {
-        var latestByID: [String: TSAccess.Node] = [:]
-        for n in latestNodes { latestByID[n.ID] = n }
+        var latestByID: [String: EasyTierAccess.Peer] = [:]
+        for n in latestNodes { latestByID[n.idString] = n }
         let finalPeers = sortedPeers(probed.map { peer in
             guard peer.available, let node = latestByID[peer.id] else { return peer }
             return DesktopPeer(id: peer.id, name: peer.name, available: true,
@@ -198,7 +198,7 @@ enum PeerDiscovery {
 
     static func discoverSync(
         recent: [String: String],
-        nodes prefetchedNodes: [TSAccess.Node]? = nil,
+        nodes prefetchedNodes: [EasyTierAccess.Peer]? = nil,
         wolCacheURL: URL = SettingsStore.defaultURL
     ) throws -> [DesktopPeer] {
         final class Box: @unchecked Sendable {
@@ -216,24 +216,26 @@ enum PeerDiscovery {
 
     static func discover(
         recent: [String: String],
-        nodes prefetchedNodes: [TSAccess.Node]? = nil,
+        nodes prefetchedNodes: [EasyTierAccess.Peer]? = nil,
         wolCacheURL: URL = SettingsStore.defaultURL,
         onPartial: (@Sendable ([DesktopPeer]) -> Void)? = nil,
         completion: @escaping @Sendable (Result<[DesktopPeer], Error>) -> Void
     ) {
         DispatchQueue.global(qos: .utility).async {
-            let nodes: [TSAccess.Node]
+            let nodes: [EasyTierAccess.Peer]
             if let prefetchedNodes {
                 nodes = prefetchedNodes
             } else {
                 do {
-                    nodes = try TSAccess.peersSync()
+                    nodes = try EasyTierAccess.peersSync()
                 } catch {
                     completion(.failure(error))
                     return
                 }
             }
-            let desktopNodes = nodes.filter { ["macOS", "windows", "linux"].contains($0.OS) }
+            // EasyTier reports no operating system, so a peer qualifies by answering the
+            // TailRemote device endpoint on its overlay address (service == "tailremote").
+            let desktopNodes = nodes
             let cachedWOL = WakeOnLAN.loadCachedPeers(from: wolCacheURL)
             final class Collector: @unchecked Sendable {
                 let lock = NSLock()
@@ -254,8 +256,8 @@ enum PeerDiscovery {
             }
 
             for node in desktopNodes {
-                let cached = cachedWOL[node.ID]
-                if node.Online, let url = node.url {
+                let cached = cachedWOL[node.idString]
+                if node.online, let url = node.url {
                     group.enter()
                     let request = URLRequest(url: url.appendingPathComponent("api/device"),
                                              cachePolicy: .reloadIgnoringLocalCacheData,
@@ -296,8 +298,8 @@ enum PeerDiscovery {
 
             group.notify(queue: DispatchQueue.global(qos: .utility)) {
                 let probed = collector.lock.withLock { collector.peers }
-                let latestNodes: [TSAccess.Node]
-                if probed.contains(where: \.available), let latest = try? TSAccess.peersSync() {
+                let latestNodes: [EasyTierAccess.Peer]
+                if probed.contains(where: \.available), let latest = try? EasyTierAccess.peersSync() {
                     latestNodes = latest
                 } else {
                     latestNodes = nodes

@@ -72,28 +72,76 @@ def unused_port():
         s.bind(('127.0.0.1', 0)); return s.getsockname()[1]
 
 class HTTPContract(unittest.TestCase):
+    # Overlay fixture defaults: the EasyTier listener accepts these source addresses
+    # (loopback fixtures connect from 127.0.0.1) and this node owns `overlay_ip`.
+    overlay_ip = '10.126.126.5'
+    overlay_peers = ('127.0.0.1',)
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='tailremote-http-')
         self.root = Path(self.tmp.name); self.web = self.root / 'Web'; self.web.mkdir()
         self.files = self.root / 'files'; self.files.mkdir()
-        self.index = b'<!doctype html><title>HTTP contract fixture</title>'
+        self.index = b'<!doctype html><title>HTTP contract fixture</title><script src="app.js"></script>'
         (self.web / 'index.html').write_bytes(self.index)
         (self.root / 'private.txt').write_bytes(b'private parent resource')
         for name in ['app.js', 'style.css', 'image.webp', 'icon.png', 'icon.svg', 'app.webmanifest']:
             (self.web / name).write_bytes(('fixture:' + name).encode())
         self.log = open(self.root / 'host.log', 'w')
         self.key_path = self.root / 'local.key'
-        self.proc = subprocess.Popen([str(EXE), str(self.web), str(self.files), str(self.key_path)],
+        self.proc = subprocess.Popen([str(EXE), str(self.web), str(self.files), str(self.key_path),
+                                      ','.join(self.overlay_peers), self.overlay_ip],
                                      stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=self.log, text=True)
         self.addCleanup(self.stop_host)
         ready = queue.Queue()
-        threading.Thread(target=lambda: ready.put(self.proc.stdout.readline()), daemon=True).start()
-        self.port = int(ready.get(timeout=15).strip())
+        threading.Thread(target=lambda: [ready.put(self.proc.stdout.readline()) for _ in range(2)],
+                         daemon=True).start()
+        first = self.read_line(ready, 'HTTP port')
+        self.assertTrue(first.isdigit(), self.host_log(f'host reported {first!r} instead of its HTTP port'))
+        self.port = int(first)
+        overlay_line = self.read_line(ready, 'OVERLAY line')
+        self.assertTrue(overlay_line.startswith('OVERLAY'),
+                        self.host_log(f'host reported {overlay_line!r} instead of an OVERLAY line'))
+        self.overlay_port = int(overlay_line.split()[1])
         self.local_key = self.key_path.read_text(encoding='utf-8').strip()
         self.assertEqual(len(self.local_key), 64)
         self.origin = f'http://127.0.0.1:{self.port}'
+        self.overlay_authority = f'{self.overlay_ip}:7443'
+        self.overlay_origin = f'http://{self.overlay_authority}'
         self.wait(lambda: self.request()[0] == 200)
+        status = json.loads(self.request('/api/status')[2])
+        self.overlay_token = status['easytier']['shareToken']
+        self.assertTrue(self.overlay_token)
+    @staticmethod
+    def text(r):
+        """Response body as str: the Wire client hands back bytes, and the substring checks below
+        read the HTML/JSON as text."""
+        body = r[2]
+        return body.decode('utf-8', 'replace') if isinstance(body, bytes) else body
+
+    def read_line(self, ready, what):
+        """One stdout line from the host, or a failure that says which line was missing."""
+        import queue
+        try:
+            line = ready.get(timeout=20)
+        except queue.Empty:
+            self.fail(self.host_log(f'host never wrote its {what} within 20 s'))
+        return line.strip()
+
+    def host_log(self, reason):
+        """Failure text with the host's own stderr, so a startup problem is visible in CI."""
+        try:
+            self.log.flush()
+        except OSError:
+            pass
+        code = self.proc.poll()
+        args = ' '.join(repr(a) for a in (self.proc.args if isinstance(self.proc.args, list) else [self.proc.args]))
+        tail = []
+        try:
+            tail = (self.root / 'host.log').read_text(encoding='utf-8', errors='replace').splitlines()[-40:]
+        except OSError:
+            pass
+        return f'{reason} (exit={code!r}; argv={args})\n' + '\n'.join(tail)
+
     def stop_host(self):
         try:
             try:
@@ -151,6 +199,12 @@ class HTTPContract(unittest.TestCase):
         r = self.request('/api/files/upload', 'POST', h, body, **kw)
         self.assertEqual(r[0], 200, r)
         return json.loads(r[2])
+    def overlay(self, path='/', method='GET', headers=None, body=b'', cookie=None):
+        """Request against the EasyTier overlay listener (Host must be the virtual IPv4)."""
+        h = {'Host': self.overlay_authority}
+        if cookie: h['Cookie'] = cookie
+        h.update(headers or {})
+        return self.request(path, method, h, body, port=self.overlay_port, include_local_key=False)
     def test_fragmented_headers_sequential_keepalive(self):
         with Wire(self.port) as c:
             for b in self.header(): c.send(bytes([b]))
@@ -257,7 +311,9 @@ class HTTPContract(unittest.TestCase):
         for p in ['/../private.txt', '/%2e%2e/private.txt', '/sub/file.js', '/missing.js']:
             self.assertEqual(self.request(p)[0], 404)
     def test_loopback_security(self):
-        for h in [{'Tailscale-Funnel-Request':'true'}, {'Host':'unknown.test'}, {'X-Forwarded-For':'100.64.0.9'}, {'Host':'unknown.test','X-Forwarded-For':'100.64.0.9'}]:
+        # No listener trusts forwarding headers, and nothing but the local management
+        # host is served on the loopback port.
+        for h in [{'Host':'unknown.test'}, {'X-Forwarded-For':'10.126.126.9'}, {'Host':'unknown.test','X-Forwarded-For':'10.126.126.9'}]:
             self.assertEqual(self.request(headers=h)[0], 403)
         for path in ['/api/offer', '/api/files/upload']:
             for h in [{}, {'Origin':'http://attacker.test'}, {'Origin':self.origin.upper()}]:
@@ -272,12 +328,11 @@ class HTTPContract(unittest.TestCase):
         self.assertEqual(self.request('/api/status', port=p)[0],401)
         r = self.request('/api/status', headers={'Cookie':'other=a; tr_direct='+token,'X-Forwarded-For':'203.0.113.5'},port=p)
         self.assertEqual(r[0],200); self.assertFalse(json.loads(r[2])['localSettings'])
-        for path in ['/api/direct','/api/settings','/api/peers']:
+        for path in ['/api/direct','/api/settings','/api/peers','/api/easytier/config']:
             self.assertEqual(self.request(path,port=p)[0],403)
             self.assertEqual(self.request(path,headers={'Cookie':'tr_direct='+token},port=p)[0],403)
         for path in ['/api/direct','/api/settings']:
             self.assertEqual(self.post(path,b'{}',headers={'Cookie':'tr_direct='+token,'Origin':origin},port=p)[0],403)
-        self.assertEqual(self.request(headers={'Tailscale-Funnel-Request':'true'},port=p)[0],403)
         r = self.post('/api/auth',json.dumps({'token':token}).encode(),headers={'Origin':origin},port=p)
         self.assertEqual(r[0],200); self.assertIn('tr_direct='+token,r[1]['set-cookie'])
     def test_direct_file_auth_origin(self):
@@ -298,7 +353,7 @@ class HTTPContract(unittest.TestCase):
     def test_direct_rate_limit_peer_ip(self):
         p,token=self.enable()
         for i in range(6):
-            r=self.post('/api/auth',b'{"token":"wrong"}',headers={'Origin':f'http://127.0.0.1:{p}','X-Forwarded-For':f'203.0.113.{i}'},port=p)
+            r=self.post('/api/auth',b'{"token":"wrong"}',headers={'Origin':f'http://127.0.0.1:{p}'},port=p)
             self.assertEqual(r[0],401 if i<5 else 429); self.assertTrue(json.loads(r[2])['authRequired'])
         self.assertEqual(self.request('/api/status',headers={'Cookie':'tr_direct='+token},port=p)[0],429)
     def test_direct_hot_swap_rollback_disable(self):
@@ -424,6 +479,7 @@ class HTTPContract(unittest.TestCase):
             ('/api/status', 'GET', {}),
             ('/api/peers', 'GET', {}),
             ('/api/direct', 'POST', {'Origin': self.origin}),
+            ('/api/easytier/config', 'POST', {'Origin': self.origin}),
             ('/api/settings', 'POST', {'Origin': self.origin}),
         ]:
             body = b'{}' if method == 'POST' else b''
@@ -432,5 +488,123 @@ class HTTPContract(unittest.TestCase):
         self.assertEqual(self.request('/api/status')[0], 200)
         self.assertEqual(self.request('/api/direct', 'POST', {}, b'{}')[0], 403)
         self.assertEqual(self.post('/api/direct', b'{}')[0], 200)
+
+    # --- EasyTier overlay listener -------------------------------------------
+
+
+
+
+
+    def test_easytier_status_section_has_no_secrets(self):
+        # /api/status carries the redacted config-server URL only, and the share
+        # token only for local-key requests.
+        r = self.post('/api/easytier/config', json.dumps(
+            {'mode': 'configServer', 'configServerUrl': 'udp://et.example.test:22020/supersecret'}).encode())
+        self.assertEqual(r[0], 200, r)
+        self.assertEqual(json.loads(r[2])['configServerUrl'], 'udp://et.example.test:22020/***')
+        status = json.loads(self.request('/api/status')[2])
+        self.assertNotIn('supersecret', json.dumps(status))
+        self.assertEqual(status['easytier']['configServerUrl'], 'udp://et.example.test:22020/***')
+        self.assertIn('shareToken', status['easytier'])
+        # Invalid configuration is refused with a message instead of being stored.
+        bad = self.post('/api/easytier/config', json.dumps({'configServerUrl': 'myname'}).encode())
+        self.assertEqual(bad[0], 400, bad)
+        self.assertTrue(json.loads(bad[2])['error'])
+        status = json.loads(self.request('/api/status')[2])
+        self.assertEqual(status['easytier']['configServerUrl'], 'udp://et.example.test:22020/***')
+
+
+class OverlaySession(HTTPContract):
+    """Overlay requests from an allowed peer (the fixture source is loopback and the
+    allowlist contains 127.0.0.1): the authenticated behaviours of the mesh listener.
+    Kept out of the base class because OverlayPeerDenied inverts the allowlist and the
+    same requests must be refused there."""
+
+    def test_easytier_overlay_peer_host_origin_and_token(self):
+        # /api/device is the unauthenticated peer-discovery probe, but only with the
+        # EasyTier authority in Host (10.126.126.x:7443) and a known peer source.
+        self.assertEqual(self.request('/api/device', port=self.overlay_port, include_local_key=False)[0], 403)
+        r = self.overlay('/api/device')
+        self.assertEqual(r[0], 200, r)
+        self.assertEqual(json.loads(r[2])['service'], 'tailremote')
+        # Everything else needs the passcode.
+        r = self.overlay('/api/status')
+        self.assertEqual(r[0], 401, r)
+        self.assertTrue(json.loads(r[2])['authRequired'])
+        r = self.overlay('/t/' + self.overlay_token)
+        self.assertEqual(r[0], 302); self.assertIn('tr_direct=' + self.overlay_token, r[1]['set-cookie'])
+        r = self.overlay('/api/status', headers={'Cookie': 'tr_direct=' + self.overlay_token})
+        self.assertEqual(r[0], 200, r)
+        body = json.loads(r[2])
+        self.assertFalse(body['localSettings'])
+        # A non-local caller never sees the passcode or the token-carrying URL.
+        self.assertEqual(body['url'], f'http://{self.overlay_authority}')
+        self.assertNotIn('shareToken', body['easytier'])
+        # Mutating verbs must be same-origin with the overlay authority.
+        upload_headers = [{'Cookie': 'tr_direct=' + self.overlay_token},
+                          {'Cookie': 'tr_direct=' + self.overlay_token, 'Origin': 'http://attacker.test'},
+                          {'Cookie': 'tr_direct=' + self.overlay_token, 'Origin': self.origin}]
+        for h in upload_headers:
+            self.assertEqual(self.overlay('/api/files/upload', 'POST', dict(h, **{'X-Filename': 'x.bin'}), b'abc')[0], 403)
+        r = self.overlay('/api/files/upload', 'POST', {'Cookie': 'tr_direct=' + self.overlay_token,
+                                                       'Origin': self.overlay_origin, 'X-Filename': 'overlay.bin'}, b'abc')
+        self.assertEqual(r[0], 200, r)
+        self.assertEqual((self.files / 'overlay.bin').read_bytes(), b'abc')
+        # Local management routes are never reachable over the overlay.
+        for path in ['/api/easytier/config', '/api/direct', '/api/settings', '/api/peers']:
+            self.assertEqual(self.overlay(path, 'POST', {'Cookie': 'tr_direct=' + self.overlay_token,
+                                                         'Origin': self.overlay_origin}, b'{}')[0], 403)
+        # Passcode bootstrap by query string, then the passcode wall again.
+        r = self.overlay('/?token=' + self.overlay_token)
+        self.assertEqual(r[0], 200); self.assertIn('tr_direct=' + self.overlay_token, r[1]['set-cookie'])
+        self.assertEqual(self.overlay('/api/status', headers={'Cookie': 'tr_direct=WRONG0'})[0], 401)
+
+    def test_easytier_overlay_index_inlines_status_only_after_passcode(self):
+        # The index page embeds the initial status document (LAN interfaces + MACs,
+        # wakeable-peer MACs, device/display rows, EasyTier section). Network membership
+        # alone must not be enough: no passcode -> plain index.html, no __trInitialStatus.
+        r = self.overlay('/')
+        self.assertEqual(r[0], 200, r)
+        self.assertNotIn('__trInitialStatus', self.text(r))
+        self.assertIn('<script', self.text(r))  # the real index was served, not a stub
+        r = self.overlay('/?token=' + self.overlay_token)
+        self.assertEqual(r[0], 200, r)
+        self.assertIn('__trInitialStatus', self.text(r))
+        self.assertIn('"lan"', self.text(r))
+
+    def test_easytier_overlay_lan_payload_is_pairing_only(self):
+        # Identity discovery is open to every current peer; the LAN/MAC list behind /api/device
+        # (the Wake-on-LAN seed) is not. It appears only once this mesh address has proven the
+        # passcode, and keeps appearing afterwards without a cookie - which is what lets a host
+        # remember how to wake a machine it has already controlled.
+        r = self.overlay('/api/device')
+        self.assertEqual(r[0], 200, r)
+        self.assertNotIn('"lan"', self.text(r), self.text(r))
+        r = self.overlay('/api/auth', 'POST', {'Origin': self.overlay_origin},
+                         ('{"token":"%s"}' % self.overlay_token).encode())
+        self.assertEqual(r[0], 200, r)
+        r = self.overlay('/api/device')
+        self.assertEqual(r[0], 200, r)
+        self.assertIn('"lan"', self.text(r), self.text(r))
+
+    def test_easytier_overlay_wake_is_not_relayed(self):
+        # Cross-host Wake-on-LAN relay is retired with the EasyTier transport: an
+        # overlay session gets an explicit refusal instead of a silent no-op.
+        cookie = 'tr_direct=' + self.overlay_token
+        r = self.overlay('/api/wake', 'POST', {'Cookie': cookie, 'Origin': self.overlay_origin},
+                         b'{"mac":"aa:bb:cc:dd:ee:ff"}')
+        self.assertEqual(r[0], 403, r)
+        self.assertEqual(json.loads(r[2])['code'], 'wake-relay-unavailable')
+
+class OverlayPeerDenied(HTTPContract):
+    """The fixture peer allowlist excludes the loopback source, so the overlay
+    listener must refuse the very same requests it accepted before."""
+    overlay_peers = ('10.126.126.99',)
+
+    def test_easytier_overlay_requires_known_peer(self):
+        self.assertEqual(self.overlay('/api/device')[0], 403)
+        self.assertEqual(self.overlay('/t/' + self.overlay_token)[0], 403)
+        # The loopback management API is unaffected by the overlay allowlist.
+        self.assertEqual(self.request('/api/status')[0], 200)
 
 if __name__ == '__main__': unittest.main(verbosity=2)

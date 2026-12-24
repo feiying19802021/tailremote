@@ -288,7 +288,7 @@ final class PortEditorViewController: NSViewController {
         let lang = AppLanguage.shared
         let trimmed = textField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let num = Int(trimmed), (1024...65535).contains(num),
-              num != Int(TSAccess.localPort), num != TSAccess.remotePort else {
+              num != Int(EasyTierAccess.localPort), num != Int(EasyTierAccess.remotePort) else {
             setError(lang.t("direct.portInvalid"))
             return
         }
@@ -311,10 +311,10 @@ final class PortEditorViewController: NSViewController {
     }
 }
 
-// MARK: - Tailscale Share Card
+// MARK: - EasyTier Share Card
 
 @MainActor
-final class TailscaleShareCard {
+final class EasyTierShareCard: NSObject {
     let view = NSView()
     var onCopyLink: (() -> Void)? {
         get { copyButton.onClick }
@@ -324,15 +324,30 @@ final class TailscaleShareCard {
         get { aiCopyButton.onClick }
         set { aiCopyButton.onClick = newValue }
     }
+    /// The service switch is the only control: turning it on commits the address shown in the field
+    /// (config-server mode) and starts the node; turning it off stops the node.
+    var onToggleEnabled: ((Bool, String) -> Void)?
+    /// Committed when the address field loses focus while the service is off, so an edit survives
+    /// the next state refresh instead of being clobbered by the stored value.
+    var onCommitAddress: ((String) -> Void)?
+    /// Rotates the shared access passcode (the same token LAN/VPN uses), matching the Direct card.
+    var onRotateToken: (() -> Void)?
 
     private let deviceNameLabel = HubTheme.makeLabel("", size: 15, weight: .semibold)
     private let subtitleLabel = HubTheme.makeLabel("", size: 12.5, color: .secondaryLabelColor)
-    private let consoleButton = ModernButton(variant: .secondary, compact: true, title: AppLanguage.shared.t("tailscale.openConsole"))
+    private let enableSwitch = NSSwitch()
     private let aiCopyButton = ModernButton(variant: .secondary, compact: true, title: AppLanguage.shared.t("ai.copy"))
     private let copyButton = ModernButton(variant: .primary, compact: false)
+    private let rotateButton = ModernButton(variant: .icon, compact: false, leadingSymbol: "arrow.clockwise")
     private var qrBadge = QRCodeBadge()
 
-    init() {
+    private let configServerField = NSTextField()
+    private let errorLabel = HubTheme.makeLabel("", size: 11.5, color: .systemOrange, singleLine: false)
+
+    private var state = HubViewModel.EasyTierState()
+
+    override init() {
+        super.init()
         let iconBadge = IconBadge(
             size: 40,
             cornerRadius: 11,
@@ -346,57 +361,120 @@ final class TailscaleShareCard {
         subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let titleStack = HubTheme.makeStack([deviceNameLabel, subtitleLabel], orientation: .vertical, alignment: .leading, spacing: 2)
-        let headerRow = HubTheme.makeStack([iconBadge.view, titleStack], orientation: .horizontal, alignment: .centerY, spacing: 12)
+        enableSwitch.controlSize = .small
+        enableSwitch.translatesAutoresizingMaskIntoConstraints = false
+        enableSwitch.target = self
+        enableSwitch.action = #selector(switchToggled(_:))
+        let headerRow = HubTheme.makeStack(
+            [iconBadge.view, titleStack, HubTheme.makeSpacer(minWidth: 8), enableSwitch],
+            orientation: .horizontal, alignment: .centerY, spacing: 12
+        )
 
-        consoleButton.onClick = {
-            if let url = URL(string: "https://login.tailscale.com/admin/dns") {
-                NSWorkspace.shared.open(url)
-            }
-        }
+        configServerField.translatesAutoresizingMaskIntoConstraints = false
+        configServerField.bezelStyle = .roundedBezel
+        configServerField.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        configServerField.lineBreakMode = .byTruncatingTail
+        configServerField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        configServerField.placeholderString = "tcp://host:22020/<token>"
+        configServerField.delegate = self
+
         aiCopyButton.isHidden = true
+        copyButton.onClick = { [weak self] in self?.onCopyLink?() }
+        let rotateHelp = AppLanguage.shared.t("easytier.rotateHelp")
+        rotateButton.customAccessibilityLabel = rotateHelp
+        rotateButton.toolTip = rotateHelp
+        rotateButton.setContentHuggingPriority(.required, for: .horizontal)
+        rotateButton.onClick = { [weak self] in self?.onRotateToken?() }
 
-        let leftStack = HubTheme.makeStack([headerRow, consoleButton, aiCopyButton, copyButton], orientation: .vertical, alignment: .leading, spacing: 12)
-        let spacer = HubTheme.makeSpacer(minWidth: 8, priority: .init(1))
-        let mainRow = HubTheme.makeStack([leftStack, spacer, qrBadge.view], orientation: .horizontal, alignment: .centerY, spacing: 14)
-        view.addSubview(mainRow)
-        mainRow.pinEdges(to: view)
+        let configStack = HubTheme.makeStack(
+            [configServerField],
+            orientation: .vertical, alignment: .width, spacing: 4
+        )
+        let buttonRow = HubTheme.makeStack(
+            [copyButton, rotateButton],
+            orientation: .horizontal, alignment: .centerY, spacing: 8
+        )
+        // The device name and the config-server address are both long, so each gets its own
+        // full-width row instead of competing with the QR code for a cramped left column. The
+        // buttons and the QR share the row beneath (buttons left, QR right - matching the LAN/VPN
+        // card). The QR hides entirely while the service is off (no share URL to encode).
+        let bottomRow = HubTheme.makeStack(
+            [buttonRow, HubTheme.makeSpacer(minWidth: 8, priority: .init(1)), qrBadge.view],
+            orientation: .horizontal, alignment: .centerY, spacing: 14
+        )
+        let aiRow = HubTheme.makeStack([aiCopyButton, HubTheme.makeSpacer(priority: .init(1))], orientation: .horizontal, alignment: .centerY, spacing: 8)
+
+        let rootStack = HubTheme.makeStack(orientation: .vertical, alignment: .width, spacing: 12)
+        rootStack.addArrangedSubview(headerRow)
+        rootStack.addArrangedSubview(configStack)
+        rootStack.addArrangedSubview(errorLabel)
+        rootStack.addArrangedSubview(bottomRow)
+        rootStack.addArrangedSubview(aiRow)
+        view.addSubview(rootStack)
+        rootStack.pinEdges(to: view)
     }
 
     func update(state: HubState, lang: AppLanguage) {
-        let httpsRequired = state.networkError?.contains("login.tailscale.com/admin/dns") == true
-        let showAI = state.networkError.map { !AITroubleshoot.isSimpleTailscalePrerequisite($0) } ?? false
+        let easyTier = state.easyTier
+        let settingsChanged = easyTier != self.state
+        self.state = easyTier
 
         deviceNameLabel.stringValue = state.deviceName
-        if let error = state.networkError {
-            let tunRequired = error == TSAccess.AccessError.tunRequired.errorDescription
-            subtitleLabel.stringValue = httpsRequired
-                ? lang.t("tailscale.httpsRequired")
-                : (tunRequired ? lang.t("tailscale.tunRequired") : (showAI ? lang.t("ai.tailscaleFailed") : error))
-            subtitleLabel.textColor = .systemOrange
-        } else if state.remoteURL != nil {
-            subtitleLabel.stringValue = lang.t("share.scanOrCopy")
-            subtitleLabel.textColor = .secondaryLabelColor
-        } else {
-            subtitleLabel.stringValue = lang.t("share.connecting")
-            subtitleLabel.textColor = .secondaryLabelColor
-        }
+        subtitleLabel.stringValue = easyTier.running
+            ? lang.t("share.scanOrCopy")
+            : (easyTier.enabled ? lang.t("easytier.connecting") : lang.t("easytier.disabled"))
+        subtitleLabel.textColor = easyTier.running ? .secondaryLabelColor : .systemOrange
 
-        consoleButton.isHidden = !httpsRequired
-        if httpsRequired {
-            consoleButton.configure(title: lang.t("tailscale.openConsole"), leadingSymbol: "arrow.up.right")
-        }
+        enableSwitch.state = easyTier.enabled ? .on : .off
+        // The address is editable only while the service is off. While it runs, the field shows the
+        // active config-server address and is locked against edits.
+        configServerField.isEditable = !easyTier.enabled
+        configServerField.isSelectable = true
 
-        aiCopyButton.isHidden = !showAI
-        if showAI {
-            configureAICopyButton(aiCopyButton, copied: state.aiCopiedTarget == .tailscale, lang: lang)
+        if settingsChanged {
+            syncFields(from: easyTier)
         }
+        errorLabel.stringValue = easyTier.error ?? ""
+        errorLabel.isHidden = (easyTier.error == nil)
 
-        let hasURL = state.remoteURL != nil
-        copyButton.isHidden = !hasURL
-        if hasURL {
+        let hasShare = easyTier.shareURL != nil
+        copyButton.isHidden = !hasShare
+        rotateButton.isHidden = !hasShare
+        if hasShare {
             configureShareCopyButton(copyButton, copied: state.copied, lang: lang)
         }
-        qrBadge.update(url: state.remoteURL)
+        let showAI = easyTier.error != nil
+        aiCopyButton.isHidden = !showAI
+        if showAI {
+            configureAICopyButton(aiCopyButton, copied: state.aiCopiedTarget == .easytier, lang: lang)
+        }
+        qrBadge.view.isHidden = easyTier.qrURL == nil
+        qrBadge.update(url: easyTier.qrURL)
+    }
+
+    /// True while the given control holds the window's keyboard focus.
+    private func isEditing(_ control: NSView) -> Bool {
+        control.window?.firstResponder === control
+    }
+
+    /// Field edits are never clobbered while the operator is typing.
+    private func syncFields(from easyTier: HubViewModel.EasyTierState) {
+        if !isEditing(configServerField) {
+            configServerField.stringValue = easyTier.configServerURL
+        }
+    }
+
+    @objc private func switchToggled(_ sender: NSSwitch) {
+        onToggleEnabled?(sender.state == .on, configServerField.stringValue)
+    }
+}
+
+extension EasyTierShareCard: NSTextFieldDelegate {
+    func controlTextDidEndEditing(_ obj: Notification) {
+        guard let field = obj.object as? NSTextField, field === configServerField else { return }
+        // Meaningful only while the service is off; the field is locked while it runs.
+        guard !state.enabled else { return }
+        onCommitAddress?(field.stringValue)
     }
 }
 

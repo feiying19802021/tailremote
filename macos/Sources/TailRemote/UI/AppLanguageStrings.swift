@@ -29,16 +29,36 @@ extension AppLanguage {
         "devices.errorTitle": "Could not load devices",
         "update.checkFailedTitle": "Update check failed",
         "alert.openFailed": "Could not open {name}",
-        "alert.checkTailscale": "Check that both devices are connected to Tailscale.",
+        "alert.checkEasyTier": "Check that both devices are connected to the same EasyTier network.",
         "alert.launchAtLoginFailed": "Could not update Launch at Login",
         "alert.remoteUnlockFailed": "Could not update Remote Unlock",
         "alert.launchAtLoginSummary": "macOS could not update the login item for TailRemote.",
         "alert.remoteUnlockSummary": "macOS could not update the Remote Unlock background service.",
         "alert.loginItemRequiresApproval": "Allow TailRemote in System Settings → General → Login Items, then try again.",
         "ai.directFailed": "Direct network couldn’t start on this port.",
-        "ai.tailscaleFailed": "Tailscale connection hit an unexpected issue.",
-        "tailscale.tunRequired": "Tailscale requires TUN mode (userspace unsupported).",
+        "ai.easyTierFailed": "EasyTier hit an unexpected issue.",
         "ai.updateFailed": "Couldn’t complete the update.",
+        // EasyTier settings card. Non-English locales fall back to these English strings;
+        // the overlay status prompts above are translated.
+        "easytier.disabled": "EasyTier is off",
+        "easytier.connecting": "Connecting to EasyTier…",
+        "easytier.startAction": "Start EasyTier",
+        "easytier.stopAction": "Stop EasyTier",
+        "easytier.mode.configServer": "Config server",
+        "easytier.mode.manual": "Manual",
+        "easytier.mode.config-server": "Config server",
+        "easytier.configServerHint": "Use your own easytier-web config server (easytier-web-embed --config-server-port 22020 --api-server-port 11211). Network name, secret, nodes and addresses come from the server.",
+        "easytier.networkName": "Network name",
+        "easytier.networkSecret": "Network secret",
+        "easytier.networkSecretPlaceholder": "Enter secret",
+        "easytier.nodes": "Nodes",
+        "easytier.subnet": "Subnet",
+        "easytier.hostname": "Hostname",
+        "easytier.mtu": "MTU",
+        "easytier.auto": "auto",
+        "easytier.deviceNameDefault": "this Mac",
+        "easytier.peersCount": "peers",
+        "easytier.rotateHelp": "Generate a new access passcode",
     ]
 
     private static let rawKeys = """
@@ -49,7 +69,7 @@ extension AppLanguage {
     menu.controlling
     menu.unavailable
     menu.open
-    menu.connectTailscale
+    menu.connectEasyTier
     menu.checkUpdates
     menu.updateAvailable
     menu.quit
@@ -69,8 +89,8 @@ extension AppLanguage {
     share.connecting
     share.copied
     share.copyLink
-    tailscale.httpsRequired
-    tailscale.openConsole
+    easytier.notRunning
+    easytier.apply
     direct.title
     direct.active
     direct.inactive
@@ -112,6 +132,8 @@ extension AppLanguage {
     time.minAgo
     time.hourAgo
     time.dayAgo
+    easytier.noVirtualAddress
+    easytier.noPeers
     """
 
     private static let rawTables: [(String, String)] = [
@@ -123,7 +145,7 @@ extension AppLanguage {
         {name} · Controlling this Mac
         {name} · Unavailable
         Open TailRemote…
-        Connect to Tailscale
+        Connect to EasyTier
         Check for Updates…
         Update Available (v{version})…
         Quit TailRemote
@@ -140,11 +162,11 @@ extension AppLanguage {
         Granted
         Share This Mac
         Scan with your phone, or copy the link
-        Connecting to Tailscale…
+        Connecting to EasyTier…
         Copied
         Copy Link
-        Enable HTTPS Certificates in Tailscale Admin
-        Open Console
+        Start EasyTier
+        Apply
         Direct Network
         All interfaces active · choose an address to share
         Also allow Wi-Fi, EasyTier, NetBird, or WireGuard
@@ -186,6 +208,8 @@ extension AppLanguage {
         {n}m ago
         {n}h ago
         {n}d ago
+        EasyTier has no virtual address
+        No EasyTier peers
         """),
         ("zh-Hans", """
         TailRemote · 仅本地
@@ -195,7 +219,7 @@ extension AppLanguage {
         {name} · 正在控制此 Mac
         {name} · 不可用
         打开 TailRemote…
-        连接 Tailscale
+        连接 EasyTier
         检查更新…
         发现新版本 (v{version})…
         退出 TailRemote
@@ -212,11 +236,11 @@ extension AppLanguage {
         已授权
         共享此 Mac
         用手机扫码，或复制链接
-        正在连接 Tailscale…
+        正在连接 EasyTier…
         已复制
         复制链接
-        请在 Tailscale 控制台开启 HTTPS 证书
-        打开控制台
+        启动 EasyTier
+        应用
         直连网络
         所有网络已就绪 · 选择要共享的地址
         同时支持 Wi-Fi、EasyTier、NetBird 或 WireGuard
@@ -258,6 +282,8 @@ extension AppLanguage {
         {n} 分钟前
         {n} 小时前
         {n} 天前
+        EasyTier 没有虚拟地址
+        没有 EasyTier 节点
         """),
         ("zh-Hant", """
         TailRemote · 僅本機
@@ -267,7 +293,7 @@ extension AppLanguage {
         {name} · 正在控制此 Mac
         {name} · 無法使用
         開啟 TailRemote…
-        連線至 Tailscale
+        連線至 EasyTier
         檢查更新…
         有新版本可用 (v{version})…
         結束 TailRemote
@@ -284,11 +310,11 @@ extension AppLanguage {
         已授權
         分享此 Mac
         用手機掃描 QR 碼，或複製連結
-        正在連線至 Tailscale…
+        正在連線至 EasyTier…
         已複製
         複製連結
-        請在 Tailscale 管理主控台開啟 HTTPS 憑證
-        開啟主控台
+        啟動 EasyTier
+        套用
         直連網路
         所有介面已啟用 · 選擇要分享的位址
         同時支援 Wi-Fi、EasyTier、NetBird 或 WireGuard
@@ -330,6 +356,8 @@ extension AppLanguage {
         {n} 分鐘前
         {n} 小時前
         {n} 天前
+        EasyTier 沒有虛擬位址
+        沒有 EasyTier 節點
         """),
         ("ja", """
         TailRemote · ローカル
@@ -339,7 +367,7 @@ extension AppLanguage {
         {name} · この Mac を操作中
         {name} · 利用不可
         TailRemote を開く…
-        Tailscale に接続
+        Connect to EasyTier
         アップデートを確認…
         アップデートあり (v{version})…
         TailRemote を終了
@@ -356,11 +384,11 @@ extension AppLanguage {
         許可済み
         この Mac を共有
         スマホでスキャンするか、リンクをコピー
-        Tailscale に接続中…
+        Connecting to EasyTier…
         コピー済み
         リンクをコピー
-        Tailscale 管理画面で HTTPS 証明書を有効にしてください
-        管理画面を開く
+        Start EasyTier
+        Apply
         ダイレクト接続
         全インターフェース有効 · 共有するアドレスを選択
         Wi-Fi、EasyTier、NetBird、WireGuard にも対応
@@ -402,6 +430,8 @@ extension AppLanguage {
         {n}分前
         {n}時間前
         {n}日前
+        EasyTier has no virtual address
+        No EasyTier peers
         """),
         ("ko", """
         TailRemote · 로컬
@@ -411,7 +441,7 @@ extension AppLanguage {
         {name} · 이 Mac 제어 중
         {name} · 사용 불가
         TailRemote 열기…
-        Tailscale 연결
+        Connect to EasyTier
         업데이트 확인…
         업데이트 가능 (v{version})…
         TailRemote 종료
@@ -428,11 +458,11 @@ extension AppLanguage {
         허용됨
         이 Mac 공유
         휴대폰으로 스캔하거나 링크 복사
-        Tailscale에 연결 중…
+        Connecting to EasyTier…
         복사됨
         링크 복사
-        Tailscale 관리 콘솔에서 HTTPS 인증서를 활성화하세요
-        콘솔 열기
+        Start EasyTier
+        Apply
         직접 연결
         모든 네트워크 활성 · 공유할 주소 선택
         Wi-Fi, EasyTier, NetBird, WireGuard 연결도 허용
@@ -474,6 +504,8 @@ extension AppLanguage {
         {n}분 전
         {n}시간 전
         {n}일 전
+        EasyTier has no virtual address
+        No EasyTier peers
         """),
         ("de", """
         TailRemote · Lokal
@@ -483,7 +515,7 @@ extension AppLanguage {
         {name} · Steuert diesen Mac
         {name} · Nicht verfügbar
         TailRemote öffnen…
-        Mit Tailscale verbinden
+        Connect to EasyTier
         Nach Updates suchen…
         Update verfügbar (v{version})…
         TailRemote beenden
@@ -500,11 +532,11 @@ extension AppLanguage {
         Erlaubt
         Diesen Mac teilen
         Mit dem Handy scannen oder Link kopieren
-        Verbindung zu Tailscale…
+        Connecting to EasyTier…
         Kopiert
         Link kopieren
-        HTTPS-Zertifikate in der Tailscale-Konsole aktivieren
-        Konsole öffnen
+        Start EasyTier
+        Apply
         Direktnetzwerk
         Alle Schnittstellen aktiv · Adresse zum Teilen wählen
         Auch WLAN, EasyTier, NetBird oder WireGuard zulassen
@@ -546,6 +578,8 @@ extension AppLanguage {
         vor {n} Min.
         vor {n} Std.
         vor {n} T.
+        EasyTier has no virtual address
+        No EasyTier peers
         """),
         ("fr", """
         TailRemote · Local
@@ -555,7 +589,7 @@ extension AppLanguage {
         {name} · Contrôle ce Mac
         {name} · Indisponible
         Ouvrir TailRemote…
-        Se connecter à Tailscale
+        Connect to EasyTier
         Rechercher des mises à jour…
         Mise à jour disponible (v{version})…
         Quitter TailRemote
@@ -572,11 +606,11 @@ extension AppLanguage {
         Autorisé
         Partager ce Mac
         Scannez avec votre téléphone ou copiez le lien
-        Connexion à Tailscale…
+        Connecting to EasyTier…
         Copié
         Copier le lien
-        Activez les certificats HTTPS dans la console Tailscale
-        Ouvrir la console
+        Start EasyTier
+        Apply
         Réseau direct
         Toutes les interfaces actives · choisissez une adresse
         Autoriser aussi Wi-Fi, EasyTier, NetBird ou WireGuard
@@ -618,6 +652,8 @@ extension AppLanguage {
         il y a {n} min
         il y a {n} h
         il y a {n} j
+        EasyTier has no virtual address
+        No EasyTier peers
         """),
         ("es", """
         TailRemote · Local
@@ -627,7 +663,7 @@ extension AppLanguage {
         {name} · Controlando este Mac
         {name} · No disponible
         Abrir TailRemote…
-        Conectar a Tailscale
+        Connect to EasyTier
         Buscar actualizaciones…
         Actualización disponible (v{version})…
         Salir de TailRemote
@@ -644,11 +680,11 @@ extension AppLanguage {
         Permitido
         Compartir este Mac
         Escanea con tu teléfono o copia el enlace
-        Conectando a Tailscale…
+        Connecting to EasyTier…
         Copiado
         Copiar enlace
-        Activa los certificados HTTPS en la consola de Tailscale
-        Abrir consola
+        Start EasyTier
+        Apply
         Red directa
         Todas las interfaces activas · elige una dirección
         Permitir también Wi-Fi, EasyTier, NetBird o WireGuard
@@ -690,6 +726,8 @@ extension AppLanguage {
         hace {n} min
         hace {n} h
         hace {n} d
+        EasyTier has no virtual address
+        No EasyTier peers
         """),
         ("pt", """
         TailRemote · Local
@@ -699,7 +737,7 @@ extension AppLanguage {
         {name} · Controlando este Mac
         {name} · Indisponível
         Abrir TailRemote…
-        Conectar ao Tailscale
+        Connect to EasyTier
         Verificar atualizações…
         Atualização disponível (v{version})…
         Encerrar TailRemote
@@ -716,11 +754,11 @@ extension AppLanguage {
         Permitido
         Compartilhar este Mac
         Escaneie com seu celular ou copie o link
-        Conectando ao Tailscale…
+        Connecting to EasyTier…
         Copiado
         Copiar link
-        Ative os certificados HTTPS no console do Tailscale
-        Abrir console
+        Start EasyTier
+        Apply
         Rede direta
         Todas as interfaces ativas · escolha um endereço
         Permitir também Wi-Fi, EasyTier, NetBird ou WireGuard
@@ -762,6 +800,8 @@ extension AppLanguage {
         há {n} min
         há {n} h
         há {n} d
+        EasyTier has no virtual address
+        No EasyTier peers
         """),
     ]
 }

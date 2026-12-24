@@ -1,6 +1,6 @@
 #include "CliInternal.h"
 #include "Service.h"
-#include "Tailnet.h"
+#include "Preferences.h"
 #include "WinFs.h"
 #include <windows.h>
 #include <shellapi.h>

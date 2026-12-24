@@ -6,8 +6,9 @@ namespace panel_ui {
 namespace {
 
 std::vector<int> visibleInteractiveIds() {
-    std::vector<int> ids{TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, Copy, TsOpenConsole,
-                         TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirCopyBtn, DirResetBtn};
+    std::vector<int> ids{TabEasyTier, TabDirect, WinMinBtn, WinCloseBtn, Copy, EtSettingsBtn,
+                         EtCopyAiBtn, EtToggle, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirCopyBtn,
+                         DirResetBtn};
     for (int id = FirstPeer; id < int(controls.size()); ++id) ids.push_back(id);
     ids.insert(ids.end(), {FooterVersion, RemoteUnlock, Login});
     std::erase_if(ids, [](int id) { return id < 0 || id >= int(controls.size()) || !controls[id].visible; });
@@ -15,12 +16,12 @@ std::vector<int> visibleInteractiveIds() {
 }
 
 bool isToggleId(int id) {
-    return id == Login || id == RemoteUnlock || id == DirToggle;
+    return id == Login || id == RemoteUnlock || id == DirToggle || id == EtToggle;
 }
 
-int stablePeerRuntimeId(const std::wstring &dns) {
+int stablePeerRuntimeId(const std::wstring &peerKey) {
     uint32_t h = 2166136261u;
-    for (wchar_t ch : dns) {
+    for (wchar_t ch : peerKey) {
         h ^= uint32_t(ch);
         h *= 16777619u;
     }
@@ -29,13 +30,15 @@ int stablePeerRuntimeId(const std::wstring &dns) {
 
 std::wstring automationIdFor(int id) {
     switch (id) {
-    case TabTailscale:  return L"TabTailscale";
+    case TabEasyTier:  return L"TabEasyTier";
     case TabDirect:     return L"TabDirect";
     case Copy:          return L"Copy";
-    case TsOpenConsole: return L"TsOpenConsole";
-    case TsCopyAiBtn:   return L"TsCopyAiBtn";
+    case EtSettingsBtn: return L"EtSettingsBtn";
+    case EtCopyAiBtn:   return L"EtCopyAiBtn";
     case DirCopyAiBtn:  return L"DirCopyAiBtn";
     case DirToggle:     return L"DirToggle";
+    case EtToggle:      return L"EtToggle";
+    case EtIpv4Pill:    return L"EtIpv4Pill";
     case DirCopyBtn:    return L"DirCopyBtn";
     case DirResetBtn:   return L"DirResetBtn";
     case DirPortPill:   return L"DirPortPill";
@@ -48,18 +51,20 @@ std::wstring automationIdFor(int id) {
     default: break;
     }
     if (id >= FirstPeer && size_t(id - FirstPeer) < peers.size()) {
-        return L"Peer:" + peers[id - FirstPeer].dns;
+        return L"Peer:" + peers[id - FirstPeer].ipv4;
     }
     return L"Control" + std::to_wstring(id);
 }
 
 std::wstring nameFor(int id) {
     switch (id) {
-    case TabTailscale: return L"Tailscale";
+    case TabEasyTier: return L"EasyTier";
     case TabDirect:    return L"LAN / VPN";
     case WinMinBtn:    return L"Minimize";
     case WinCloseBtn:  return L"Close";
     case DirToggle:    return T(tv::i18n::Key::DirectCardTitle);
+    case EtToggle:     return T(model.easyTierEnabled ? tv::i18n::Key::EasyTierStopBtn
+                                                      : tv::i18n::Key::EasyTierStartBtn);
     case DirResetBtn:  return T(tv::i18n::Key::DirectRotateTooltip);
     default: break;
     }
@@ -75,7 +80,7 @@ std::wstring nameFor(int id) {
 }
 
 long controlTypeFor(int id) {
-    if (id == TabTailscale || id == TabDirect) return UIA_TabItemControlTypeId;
+    if (id == TabEasyTier || id == TabDirect) return UIA_TabItemControlTypeId;
     if (isToggleId(id)) return UIA_CheckBoxControlTypeId;
     return UIA_ButtonControlTypeId;
 }
@@ -228,7 +233,7 @@ class PanelItemProvider final : public IRawElementProviderSimple,
 public:
     static PanelItemProvider *create(PanelRootProvider *root, int id) {
         if (id >= FirstPeer && size_t(id - FirstPeer) < peers.size()) {
-            return new PanelItemProvider(root, FirstPeer, peers[id - FirstPeer].dns);
+            return new PanelItemProvider(root, FirstPeer, peers[id - FirstPeer].ipv4);
         }
         return new PanelItemProvider(root, id, {});
     }
@@ -357,7 +362,7 @@ public:
         if (!sa) return E_OUTOFMEMORY;
         LONG idx0 = 0, idx1 = 1;
         int v0 = UiaAppendRuntimeId;
-        int v1 = peerDns_.empty() ? staticId_ : stablePeerRuntimeId(peerDns_);
+        int v1 = peerKey_.empty() ? staticId_ : stablePeerRuntimeId(peerKey_);
         SafeArrayPutElement(sa, &idx0, &v0);
         SafeArrayPutElement(sa, &idx1, &v1);
         *pRetVal = sa;
@@ -411,8 +416,8 @@ public:
         int id = resolveId();
         if (id < 0) return UIA_E_ELEMENTNOTAVAILABLE;
         if (!controls[id].enabled) return UIA_E_ELEMENTNOTENABLED;
-        if (!peerDns_.empty()) {
-            auto *copy = new std::wstring(peerDns_);
+        if (!peerKey_.empty()) {
+            auto *copy = new std::wstring(peerKey_);
             if (!PostMessageW(root_->hwnd(), uiaActivateMsg, 0, reinterpret_cast<LPARAM>(copy))) {
                 delete copy;
                 return E_FAIL;
@@ -432,20 +437,21 @@ public:
         if (id < 0) return UIA_E_ELEMENTNOTAVAILABLE;
         bool on = (id == Login)        ? model.login
                 : (id == RemoteUnlock) ? model.remoteUnlock
+                : (id == EtToggle)     ? model.easyTierEnabled
                                        : model.directEnabled;
         *pRetVal = on ? ToggleState_On : ToggleState_Off;
         return S_OK;
     }
 
 private:
-    PanelItemProvider(PanelRootProvider *root, int id, std::wstring peerDns)
-        : root_(root), staticId_(id), peerDns_(std::move(peerDns)) {}
+    PanelItemProvider(PanelRootProvider *root, int id, std::wstring peerKey)
+        : root_(root), staticId_(id), peerKey_(std::move(peerKey)) {}
 
     int resolveId() const {
         if (!root_ || !root_->hwnd()) return -1;
-        if (!peerDns_.empty()) {
+        if (!peerKey_.empty()) {
             for (size_t i = 0; i < peers.size(); ++i) {
-                if (peers[i].dns == peerDns_) {
+                if (peers[i].ipv4 == peerKey_) {
                     int idx = FirstPeer + int(i);
                     return (idx < int(controls.size()) && controls[idx].visible) ? idx : -1;
                 }
@@ -458,7 +464,7 @@ private:
     std::atomic<ULONG> ref_{1};
     ComPtr<PanelRootProvider> root_;
     int staticId_ = 0;
-    std::wstring peerDns_;
+    std::wstring peerKey_;
 };
 
 HRESULT STDMETHODCALLTYPE PanelRootProvider::Navigate(NavigateDirection direction, IRawElementProviderFragment **pRetVal) {

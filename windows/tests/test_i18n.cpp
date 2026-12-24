@@ -43,7 +43,12 @@ static void testAllLocalesAndKeys() {
 
     CHECK(toUtf8(tr("en", Key::AppTitle)) == "TailRemote");
     CHECK(toUtf8(tr("en", Key::DirectPortHint)) == "1024\xE2\x80\x93" "65535 (excluding 7443 and 17581)");
-    CHECK(toUtf8(tr("en", Key::AiTailscaleFailed)) == "Tailscale connection hit an unexpected issue.");
+    CHECK(toUtf8(tr("en", Key::AiEasyTierFailed)) == "EasyTier connection hit an unexpected issue.");
+    CHECK(toUtf8(tr("en", Key::EasyTierOff)) == "EasyTier is off");
+    CHECK(toUtf8(tr("en", Key::DeviceWakeRelayUnavailable)) == "Wake relay is not available in EasyTier mode");
+    // Simplified Chinese is fully localized for the EasyTier card.
+    CHECK(!tr("zh-Hans", Key::EasyTierNoPeers).empty());
+    CHECK(toUtf8(tr("zh-Hans", Key::EasyTierSettingsBtn)).find("EasyTier") == 0);
     CHECK(toUtf8(tr("zh-Hans", Key::BtnCopyLink)) == "\xE5\xA4\x8D\xE5\x88\xB6\xE9\x93\xBE\xE6\x8E\xA5");
     CHECK(toUtf8(tr("zh-Hant", Key::BtnCopyLink)) == "\xE8\xA4\x87\xE8\xA3\xBD\xE9\x80\xA3\xE7\xB5\x90");
     CHECK(toUtf8(tr("ja", Key::TrayQuit)) == "\xE7\xB5\x82\xE4\xBA\x86");

@@ -11,35 +11,126 @@
 #include <pthread/qos.h>
 #endif
 
-static int is_tailscale_ipv4_be(uint32_t addr_be)
+static int overlay_bits_match(const uint8_t *a, const uint8_t *b, int prefix_len)
 {
-    uint32_t ip_host = ntohl(addr_be);
-    /* Tailscale CGNAT range: 100.64.0.0/10 */
-    return (ip_host & 0xFFC00000u) == 0x64400000u;
+    for (int i = 0; i < prefix_len / 8; i++) {
+        if (a[i] != b[i]) {
+            return 0;
+        }
+    }
+    int rem = prefix_len % 8;
+    if (rem == 0) {
+        return 1;
+    }
+    const uint8_t mask = (uint8_t)(0xffu << (8 - rem));
+    return (a[prefix_len / 8] & mask) == (b[prefix_len / 8] & mask);
 }
 
-int tailrtc_is_tailscale_sockaddr(const struct sockaddr_storage *ss)
+int tailrtc_overlay_cidr_parse(const char *text, tailrtc_overlay_cidr_t *out)
 {
-    if (!ss) {
+    if (!text || !out) {
+        return -1;
+    }
+
+    char buf[128];
+    const size_t len = strlen(text);
+    if (len == 0 || len >= sizeof(buf)) {
+        return -1;
+    }
+    memcpy(buf, text, len + 1);
+
+    int prefix_len = -1;
+    char *slash = strchr(buf, '/');
+    if (slash) {
+        *slash = '\0';
+        const char *p = slash + 1;
+        if (!*p) {
+            return -1;
+        }
+        prefix_len = 0;
+        for (const char *d = p; *d; d++) {
+            if (*d < '0' || *d > '9') {
+                return -1;
+            }
+            prefix_len = prefix_len * 10 + (*d - '0');
+            if (prefix_len > 255) {
+                return -1;
+            }
+        }
+    }
+
+    tailrtc_overlay_cidr_t entry;
+    memset(&entry, 0, sizeof(entry));
+    if (inet_pton(AF_INET, buf, &entry.addr) == 1) {
+        entry.family = AF_INET;
+        if (prefix_len > 32) {
+            return -1;
+        }
+        entry.prefix_len = prefix_len < 0 ? 32 : prefix_len;
+    } else if (inet_pton(AF_INET6, buf, &entry.addr) == 1) {
+        entry.family = AF_INET6;
+        if (prefix_len > 128) {
+            return -1;
+        }
+        entry.prefix_len = prefix_len < 0 ? 128 : prefix_len;
+    } else {
+        return -1;
+    }
+
+    /* Keep only the network bits so matching is a plain prefix compare. */
+    const int bytes = entry.family == AF_INET ? 4 : 16;
+    for (int i = entry.prefix_len / 8; i < bytes; i++) {
+        entry.addr[i] = 0;
+    }
+    int rem = entry.prefix_len % 8;
+    if (rem) {
+        entry.addr[entry.prefix_len / 8] &= (uint8_t)(0xffu << (8 - rem));
+    }
+
+    *out = entry;
+    return 0;
+}
+
+int tailrtc_addr_in_overlay(const tailrtc_t *rtc, const struct sockaddr_storage *ss)
+{
+    if (!rtc || !ss) {
         return 0;
     }
+
+    uint8_t addr[16];
+    int family;
     if (ss->ss_family == AF_INET) {
         const struct sockaddr_in *sin = (const struct sockaddr_in *)ss;
-        return is_tailscale_ipv4_be(sin->sin_addr.s_addr);
-    }
-    if (ss->ss_family == AF_INET6) {
+        memset(addr, 0, sizeof(addr));
+        memcpy(addr, &sin->sin_addr.s_addr, 4);
+        family = AF_INET;
+    } else if (ss->ss_family == AF_INET6) {
         const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)ss;
         const uint8_t *b = sin6->sin6_addr.s6_addr;
-        /* IPv4-mapped IPv6 ::ffff:100.64.0.0/106 */
         if (IN6_IS_ADDR_V4MAPPED(&sin6->sin6_addr)) {
-            uint32_t addr_be = 0;
-            memcpy(&addr_be, b + 12, 4);
-            return is_tailscale_ipv4_be(addr_be);
+            /* Compare IPv4-mapped sockets against IPv4 entries as well. */
+            memset(addr, 0, sizeof(addr));
+            memcpy(addr, b + 12, 4);
+            family = AF_INET;
+        } else {
+            memcpy(addr, b, 16);
+            family = AF_INET6;
         }
-        /* Tailscale IPv6 ULA range: fd7a:115c:a1e0::/48 */
-        return (b[0] == 0xfdu && b[1] == 0x7au &&
-                b[2] == 0x11u && b[3] == 0x5cu &&
-                b[4] == 0xa1u && b[5] == 0xe0u);
+    } else {
+        return 0;
+    }
+
+    const int bank = atomic_load_explicit(&rtc->overlay_bank, memory_order_acquire);
+    const int count = atomic_load_explicit(&rtc->overlay_count[bank], memory_order_acquire);
+    for (int i = 0; i < count; i++) {
+        const tailrtc_overlay_cidr_t *entry = &rtc->overlay_cidrs[bank][i];
+        if (entry->family != family) {
+            continue;
+        }
+        const int bytes = family == AF_INET ? 4 : 16;
+        if (overlay_bits_match(addr, entry->addr, entry->prefix_len > bytes * 8 ? bytes * 8 : entry->prefix_len)) {
+            return 1;
+        }
     }
     return 0;
 }
@@ -102,8 +193,8 @@ static int set_active_peer(tailrtc_t *rtc, const struct sockaddr_storage *peer, 
     if (!rtc || !peer || peer_len == 0) {
         return -1;
     }
-    if (atomic_load_explicit(&rtc->tailscale_only, memory_order_acquire) &&
-        !tailrtc_is_tailscale_sockaddr(peer)) {
+    if (atomic_load_explicit(&rtc->overlay_only, memory_order_acquire) &&
+        !tailrtc_addr_in_overlay(rtc, peer)) {
         return -1;
     }
     int peer_changed = (!rtc->has_remote_addr || !sockaddr_eq_storage(&rtc->remote_addr, peer));
@@ -138,7 +229,7 @@ static void remove_pending_peer(tailrtc_t *rtc, size_t idx)
 static int add_pending_peer(tailrtc_t *rtc, const struct sockaddr_storage *peer, socklen_t peer_len)
 {
     if (!rtc || !peer || peer_len == 0) return -1;
-    if (atomic_load_explicit(&rtc->tailscale_only, memory_order_acquire) && !tailrtc_is_tailscale_sockaddr(peer)) return -1;
+    if (atomic_load_explicit(&rtc->overlay_only, memory_order_acquire) && !tailrtc_addr_in_overlay(rtc, peer)) return -1;
     int idx = find_pending_peer(rtc, peer);
     if (idx >= 0) { rtc->pending_peers[idx].len = peer_len; return idx; }
     if (rtc->pending_peer_count >= TAILRTC_MAX_PENDING_PEERS) {
@@ -342,8 +433,8 @@ static void on_dtls_completed(tailrtc_t *rtc, tailrtc_srtp_keys_t *keys)
 
 static void send_stun_check_to(tailrtc_t *rtc, const struct sockaddr_storage *dest, socklen_t dest_len)
 {
-    if (atomic_load_explicit(&rtc->tailscale_only, memory_order_acquire) &&
-        !tailrtc_is_tailscale_sockaddr(dest)) {
+    if (atomic_load_explicit(&rtc->overlay_only, memory_order_acquire) &&
+        !tailrtc_addr_in_overlay(rtc, dest)) {
         return;
     }
     uint8_t req[640];
@@ -516,8 +607,8 @@ static void *io_thread_main(void *arg)
                     break;
                 }
 
-                if (atomic_load_explicit(&rtc->tailscale_only, memory_order_acquire) &&
-                    !tailrtc_is_tailscale_sockaddr(&raw_from)) {
+                if (atomic_load_explicit(&rtc->overlay_only, memory_order_acquire) &&
+                    !tailrtc_addr_in_overlay(rtc, &raw_from)) {
                     continue;
                 }
 

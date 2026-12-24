@@ -25,13 +25,19 @@ final class HostController {
         return await self.dropProbe.pasteAt(normX: normX, normY: normY, displayID: displayID)
     }
     private var deviceName: String { Host.current().localizedName ?? "Mac" }
-    var access: TSAccess?
+    var access: EasyTierAccess?
     var networkError: String?
     var displayError: String?
     var directConfig: DirectNetworkConfig = SettingsStore.loadDirectNetwork()
     private var directListening = false
     var directError: String?
     var onDirectConfigChanged: ((DirectNetworkConfig, @escaping @MainActor (Error?) -> Void) -> Void)?
+    var easyTierConfig: EasyTierConfig = EasyTierSettingsStore.load()
+    /// Daemon-reported state of the supervised easytier-core child.
+    var easyTierDaemonRunning = false
+    var easyTierError: String?
+    /// Called when the config or the enable switch changes: (config, start/stop intent, done)
+    var onEasyTierChanged: ((EasyTierConfig, Bool, @escaping @MainActor (Error?) -> Void) -> Void)?
     private var directUpdating = false
     private var directWaiters: [@MainActor () -> Void] = []
     private var restoreTask: Task<Void, Never>?
@@ -91,7 +97,7 @@ final class HostController {
         var next = directConfig
         if let enabled { next.enabled = enabled }
         if let port {
-            guard port >= 1024, port != TSAccess.localPort, port != UInt16(TSAccess.remotePort) else {
+            guard port >= 1024, port != EasyTierAccess.localPort, port != EasyTierAccess.remotePort else {
                 throw PlatformError("Direct port must be between 1024 and 65535 (excluding 7443 and 17581).", status: 400)
             }
             next.port = port
@@ -100,6 +106,33 @@ final class HostController {
             next.token = DirectNetworkConfig.generateToken()
         }
         return next
+    }
+
+    /// The overlay listener reuses the Direct-mode passcode, so enabling EasyTier makes sure one
+    /// exists even when the LAN listener stays off.
+    func ensureShareToken(completion: @escaping @MainActor (String?) -> Void) {
+        guard directConfig.token.isEmpty else {
+            completion(nil)
+            return
+        }
+        directConfig.token = DirectNetworkConfig.generateToken()
+        let apply: @MainActor (Error?) -> Void = { [weak self] error in
+            guard let self else {
+                completion(error?.localizedDescription)
+                return
+            }
+            if error == nil {
+                try? SettingsStore.saveDirectNetwork(self.directConfig)
+            } else {
+                self.directError = error?.localizedDescription
+            }
+            completion(error?.localizedDescription)
+        }
+        if let onChanged = onDirectConfigChanged {
+            onChanged(directConfig, apply)
+        } else {
+            apply(nil)
+        }
     }
 
     func updateDirect(
@@ -219,6 +252,106 @@ final class HostController {
 
     private static let supportedFrameRates = [30, 60, 90, 120]
 
+    // MARK: - EasyTier settings
+
+    /// Applies a settings change: validates, persists, then asks the root daemon to (re)start or
+    /// stop the supervised node.
+    func updateEasyTier(
+        _ mutate: (inout EasyTierConfig) -> Void,
+        restart: Bool = true,
+        completion: @escaping @MainActor (Result<EasyTierConfig, Error>) -> Void
+    ) {
+        var next = easyTierConfig
+        mutate(&next)
+        do {
+            try next.normalizeAndValidate()
+        } catch {
+            easyTierError = error.localizedDescription
+            completion(.failure(error))
+            return
+        }
+        let apply: @MainActor (Error?) -> Void = { [weak self] changeError in
+            guard let self else {
+                completion(.failure(changeError ?? PlatformError("Host unavailable.", status: 500)))
+                return
+            }
+            if let changeError {
+                self.easyTierError = changeError.localizedDescription
+                completion(.failure(changeError))
+                return
+            }
+            do {
+                try EasyTierSettingsStore.save(next)
+                self.easyTierConfig = next
+                self.easyTierError = nil
+                completion(.success(next))
+            } catch {
+                self.easyTierError = error.localizedDescription
+                completion(.failure(error))
+            }
+        }
+        // `restart: false` persists the config without re-applying it to the node - used when the
+        // service is off and the operator is just editing the address, so a stale save can't race
+        // and revert a toggle that immediately follows.
+        if restart, let onChanged = onEasyTierChanged {
+            onChanged(next, next.enabled, apply)
+        } else {
+            apply(nil)
+        }
+    }
+
+    /// Redacted EasyTier status: never carries the network secret or the config-server token.
+    func easyTierStatusPayload(includeToken: Bool) -> [String: Any] {
+        let peerRows = (access?.peers ?? []).map { peer -> [String: Any] in
+            var row: [String: Any] = [
+                "id": peer.idString,
+                "hostname": peer.hostname,
+                "ipv4": peer.ipv4 ?? "",
+                "cost": peer.cost,
+                "path": peer.networkPath ?? "",
+                "online": peer.online
+            ]
+            if let lat = peer.latMs { row["latencyMs"] = lat }
+            if let loss = peer.lossRate { row["lossRate"] = loss }
+            if let tunnel = peer.tunnelProto, !tunnel.isEmpty { row["tunnelProto"] = tunnel }
+            if let nat = peer.natType, !nat.isEmpty { row["natType"] = nat }
+            if let ipv6 = peer.ipv6, !ipv6.isEmpty { row["ipv6"] = ipv6 }
+            return row
+        }
+        var payload = easyTierConfig.redactedSnapshot(
+            running: easyTierDaemonRunning || access != nil,
+            effectiveIPv4: access?.addresses.first,
+            peers: peerRows
+        )
+        payload["listening"] = access != nil
+        payload["port"] = Int(EasyTierAccess.remotePort)
+        if let problem = access?.problem { payload["problem"] = problem }
+        if let addresses = access?.addresses { payload["addresses"] = addresses }
+        if let hostname = access?.hostname, !hostname.isEmpty { payload["nodeHostname"] = hostname }
+        if includeToken, let access, !directConfig.token.isEmpty {
+            payload["shareUrl"] = DirectNetwork.shareURL(ip: access.addresses.first ?? "", port: EasyTierAccess.remotePort, token: directConfig.token)
+            payload["qrUrl"] = DirectNetwork.qrURL(ip: access.addresses.first ?? "", port: EasyTierAccess.remotePort, token: directConfig.token)
+        }
+        if includeToken {
+            // Editable fields for the local settings UI; secrets are never echoed back.
+            var editable: [String: Any] = [
+                "mode": easyTierConfig.mode.rawValue,
+                "configServerEndpoint": EasyTierConfig.configServerEndpoint(easyTierConfig.configServerURL),
+                "hasConfigServerToken": !EasyTierConfig.configServerToken(easyTierConfig.configServerURL).isEmpty,
+                "peers": easyTierConfig.peers,
+                "networkName": easyTierConfig.networkName,
+                "hasNetworkSecret": !easyTierConfig.networkSecret.isEmpty,
+                "virtualIPv4": easyTierConfig.virtualIPv4,
+                "subnet": easyTierConfig.subnet,
+                "hostname": easyTierConfig.hostname
+            ]
+            if let mtu = easyTierConfig.mtu { editable["mtu"] = mtu }
+            payload["config"] = editable
+        }
+        if let easyTierError { payload["error"] = easyTierError }
+        return payload
+    }
+
     func isSameDeviceRequest(_ req: HostRequest) -> Bool {
         if req.local { return true }
         if req.direct { return false }
@@ -261,7 +394,12 @@ final class HostController {
                 "deviceType": Self.localDeviceType,
                 "viewing": media.hasViewer(address: req.clientIP),
             ]
-            if !req.direct {
+            // Every physical NIC's MAC is not discovery data. `GET /` and `GET /api/control-state`
+            // answer on the overlay without the passcode so TailRemote hosts can find each other, and
+            // `/api/device` is how the WoL cache gets filled - but an unpaired EasyTier node that
+            // learns this machine's virtual IP must not get a map of its LAN. Loopback (the panel and
+            // the CLI) and any address that has proven the passcode do.
+            if !req.direct, req.local || req.paired {
                 devicePayload["lan"] = WakeOnLAN.activeLANInterfaces().map(\.dictionary)
             }
             return devicePayload
@@ -305,6 +443,7 @@ final class HostController {
             "codecs": media.supportedCodecs, "localSettings": req.local,
             "update": AppUpdater.shared.remoteStatusPayload(),
             "direct": directStatusPayload(includeToken: req.local),
+            "easytier": easyTierStatusPayload(includeToken: req.local),
             "lan": localLANs.map(\.dictionary)
         ]
         if !req.direct {
@@ -317,7 +456,23 @@ final class HostController {
 
     @inline(never)
     private func handleWake(_ req: HostRequest) async throws -> Any {
-        guard !req.direct else { throw PlatformError("Tailnet access required.", status: 403) }
+        // WoL is issued from this Mac itself (panel/CLI on the loopback listener); the LAN Direct
+        // listener never wakes peers. Both refusals carry the same stable code as the Windows host,
+        // because the panel branches on the code rather than on the wording.
+        guard req.local || req.overlay else {
+            throw PlatformError("EasyTier overlay access required.", status: 403,
+                                code: "wake-relay-unavailable")
+        }
+        /*
+         * The cross-host wake relay rode on the removed `tailscale serve` peer hop: relaying
+         * `POST /api/wake` to another node needs cross-node credentials the EasyTier transport
+         * does not have yet, and an overlay hop would only fail with a passcode 401 at the far
+         * side. Refuse explicitly instead - same message + code as the Windows host.
+         */
+        guard req.local else {
+            throw PlatformError("Wake-on-LAN relay is not available in EasyTier mode.",
+                                status: 403, code: "wake-relay-unavailable")
+        }
         let body = try JSONObject.decode(req.body)
         let localName = deviceName
         if req.local, let peerQuery = try JSONObject.optString(body, "peer"), !peerQuery.isEmpty {
@@ -334,7 +489,11 @@ final class HostController {
                         let discovered = hasLocalMatch ? [] : ((try? PeerDiscovery.discoverSync(recent: [:], nodes: accessPeers)) ?? [])
                         cont.resume(with: Result {
                             try WakeOnLAN.wakeInterfaces(
-                                targetInterfaces, onlinePeers: discovered, localDeviceName: localName, localLANs: localLANs
+                                targetInterfaces, onlinePeers: discovered, localDeviceName: localName, localLANs: localLANs,
+                                relaySender: { _, _, _ in
+                                    throw PlatformError("Wake-on-LAN relay is not available in EasyTier mode.",
+                                                        status: 409, code: "wake-relay-unavailable")
+                                }
                             )
                         })
                     }
@@ -368,6 +527,41 @@ final class HostController {
             portValue = UInt16(p)
         }
         return (enabled, portValue, rotateToken)
+    }
+
+    /// Applies only the keys present in the request body so partial edits never clear stored fields.
+    @inline(never)
+    private func parseEasyTierPost(_ req: HostRequest) throws -> (inout EasyTierConfig) -> Void {
+        guard req.local else { throw PlatformError("Local access required.", status: 403) }
+        let body = try JSONObject.decode(req.body)
+        if let mode = try JSONObject.optString(body, "mode"),
+           EasyTierMode(rawValue: mode) == nil {
+            throw PlatformError("EasyTier mode must be config-server or manual.", status: 400)
+        }
+        let enabled = try JSONObject.optBool(body, "enabled")
+        let mode = try JSONObject.optString(body, "mode")
+        let configServerURL = try JSONObject.optString(body, "configServerURL")
+        let peers = body.keys.contains("peers") ? (body["peers"] as? [String] ?? []) : nil
+        let networkName = try JSONObject.optString(body, "networkName")
+        let networkSecret = try JSONObject.optString(body, "networkSecret")
+        let virtualIPv4 = try JSONObject.optString(body, "virtualIPv4")
+        let subnet = try JSONObject.optString(body, "subnet")
+        let hostname = try JSONObject.optString(body, "hostname")
+        let mtu = try JSONObject.optInt(body, "mtu")
+        let clearMTU = body["mtu"] is NSNull
+        return { config in
+            if let enabled { config.enabled = enabled }
+            if let mode, let parsed = EasyTierMode(rawValue: mode) { config.mode = parsed }
+            if let configServerURL { config.configServerURL = configServerURL }
+            if let peers { config.peers = peers }
+            if let networkName { config.networkName = networkName }
+            if let networkSecret { config.networkSecret = networkSecret }
+            if let virtualIPv4 { config.virtualIPv4 = virtualIPv4 }
+            if let subnet { config.subnet = subnet }
+            if let hostname { config.hostname = hostname }
+            if let mtu { config.mtu = mtu }
+            if clearMTU { config.mtu = nil }
+        }
     }
 
     private struct ParsedOffer {
@@ -442,23 +636,29 @@ final class HostController {
         do {
             let parsed = try parseOffer(req)
             let hostIPs: [String]
-            let viewer: TSAccess.Node?
+            let overlayCIDRs: [String]
+            let viewer: EasyTierAccess.Peer?
             if req.direct {
                 guard let hostIP = DirectNetwork.resolveHostIP(hostHeader: req.hostHeader, clientIP: req.clientIP) else {
                     throw PlatformError("No active IPv4 interface available for Direct Network.", status: 500)
                 }
                 hostIPs = [hostIP]
+                overlayCIDRs = []
                 viewer = nil
             } else {
-                let link: TSAccess.Link
-                if let cached = try access?.cachedLink(from: req.clientIP) {
+                guard let access else {
+                    throw EasyTierAccess.AccessError.notRunning
+                }
+                let link: EasyTierAccess.Link
+                if let cached = try access.cachedLink(from: req.clientIP) {
                     link = cached
                 } else {
                     link = try await withCheckedThrowingContinuation { cont in
-                        TSAccess.link(from: req.clientIP) { cont.resume(with: $0) }
+                        EasyTierAccess.link(from: req.clientIP) { cont.resume(with: $0) }
                     }
                 }
                 hostIPs = link.hostIPs
+                overlayCIDRs = access.overlayCIDRs
                 viewer = link.viewer
             }
             let result = try await media.answer(
@@ -466,7 +666,8 @@ final class HostController {
                 maxBitrateMbps: parsed.maxBitrateMbps, showCursor: parsed.showCursor,
                 codec: parsed.codec, preferredCodec: parsed.preferredCodec, hevcLevel: parsed.hevcLevel,
                 maxCaptureSize: parsed.maxCaptureSize, audio: parsed.audio,
-                hostIPs: hostIPs, viewer: viewer, direct: req.direct,
+                hostIPs: hostIPs, overlayCIDRs: overlayCIDRs,
+                viewer: viewer, direct: req.direct,
                 ownerClientIP: Self.normalizeClientIP(req.clientIP),
                 switchDirection: parsed.switchDirection, clientID: parsed.clientID, trace: parsed.trace
             )
@@ -698,6 +899,13 @@ final class HostController {
                     updateDirect(enabled: parsed.enabled, port: parsed.port, rotateToken: parsed.rotateToken) { cont.resume(with: $0) }
                 }
                 response = directStatusPayload(includeToken: true)
+            case ("POST", "/api/easytier"):
+                let mutate = try parseEasyTierPost(req)
+                let config = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<EasyTierConfig, Error>) in
+                    updateEasyTier(mutate) { cont.resume(with: $0) }
+                }
+                easyTierDaemonRunning = easyTierDaemonRunning || config.enabled
+                response = easyTierStatusPayload(includeToken: true)
             case ("POST", "/api/offer"):
                 response = try await handleOffer(req)
             case ("POST", let p) where p.hasPrefix("/api/sessions/"):
@@ -730,7 +938,9 @@ final class HostController {
         } catch is ReverseControlActive {
             return .error("Another device is already controlling this host.", status: 409, code: "reverse-control")
         } catch let error as PlatformError {
-            return .error(error.localizedDescription, status: error.status)
+            // `code` is part of the contract (the panel and `tailremote` branch on it:
+            // wake-relay-unavailable, peer-gone, ...), so it has to reach the JSON body here too.
+            return .error(error.localizedDescription, status: error.status, code: error.code)
         } catch {
             return .error(error.localizedDescription, status: 500)
         }
@@ -740,11 +950,11 @@ final class HostController {
         guard !localLANs.isEmpty else { return [] }
         let cached = WakeOnLAN.loadCachedPeers()
         guard !cached.isEmpty else { return [] }
-        let peersByID = Dictionary(uniqueKeysWithValues: (access?.peers ?? []).map { ($0.ID, $0) })
+        let peersByID = Dictionary(uniqueKeysWithValues: (access?.peers ?? []).map { ($0.idString, $0) })
         return cached.values
             .compactMap { entry -> [String: Any]? in
                 let node = peersByID[entry.id]
-                guard node?.Online != true else { return nil }
+                guard node?.online != true else { return nil }
                 guard let matched = entry.lan.first(where: {
                     WakeOnLAN.matchesSubnet(interfaces: localLANs, subnet: $0.subnet, ip: $0.ip)
                 }) else { return nil }
@@ -756,9 +966,6 @@ final class HostController {
                     "subnet": matched.subnet
                 ]
                 if let dt = entry.deviceType, !dt.isEmpty { item["deviceType"] = dt }
-                if let rawLastSeen = node?.LastSeen, PeerDiscovery.parseRFC3339(rawLastSeen) != nil {
-                    item["lastSeen"] = rawLastSeen
-                }
                 return item
             }
             .insertionSorted {

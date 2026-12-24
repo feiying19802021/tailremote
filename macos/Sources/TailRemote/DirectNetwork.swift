@@ -107,7 +107,7 @@ enum DirectNetwork {
         )
     }
 
-    private static func normalizeMappedIPv4(_ raw: String) -> String {
+    static func normalizeMappedIPv4(_ raw: String) -> String {
         var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if value.hasPrefix("["), value.hasSuffix("]") {
             value = String(value.dropFirst().dropLast())

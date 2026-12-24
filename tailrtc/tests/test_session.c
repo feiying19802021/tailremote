@@ -893,7 +893,7 @@ static void run_ipv6_loopback_session_scenario(void)
     cfg.on_disconnected = on_disconnected_cb;
     cfg.max_bitrate_bps = 10000000u;
     cfg.mtu = 1200u;
-    cfg.tailscale_only = 0;
+    cfg.overlay_only = 0;
 
     tailrtc_t *rtc = tailrtc_create(&cfg);
     CHECK(rtc != NULL);
@@ -1063,7 +1063,74 @@ static void run_ipv6_loopback_session_scenario(void)
     tailrtc_sock_close(peer_sock);
 }
 
-static void run_tailscale_only_rejection_scenario(void)
+static void run_overlay_cidr_parse_scenario(void)
+{
+    tailrtc_overlay_cidr_t e;
+
+    CHECK(tailrtc_overlay_cidr_parse("10.126.126.0/24", &e) == 0);
+    CHECK(e.family == AF_INET && e.prefix_len == 24);
+    CHECK(e.addr[0] == 10 && e.addr[1] == 126 && e.addr[2] == 126 && e.addr[3] == 0);
+
+    /* Host bits are masked off, so an entry written as a host address still
+     * matches its network. */
+    CHECK(tailrtc_overlay_cidr_parse("10.126.126.77/24", &e) == 0);
+    CHECK(e.addr[3] == 0);
+
+    CHECK(tailrtc_overlay_cidr_parse("10.126.126.7", &e) == 0);
+    CHECK(e.prefix_len == 32 && e.addr[3] == 7);
+
+    CHECK(tailrtc_overlay_cidr_parse("fd00::/8", &e) == 0);
+    CHECK(e.family == AF_INET6 && e.prefix_len == 8 && e.addr[0] == 0xfd && e.addr[1] == 0);
+
+    /* Out-of-range prefixes, garbage, and empty input are rejected. */
+    CHECK(tailrtc_overlay_cidr_parse("10.126.126.0/33", &e) != 0);
+    CHECK(tailrtc_overlay_cidr_parse("fd00::/129", &e) != 0);
+    CHECK(tailrtc_overlay_cidr_parse("10.126.126.0/", &e) != 0);
+    CHECK(tailrtc_overlay_cidr_parse("not-an-ip", &e) != 0);
+    CHECK(tailrtc_overlay_cidr_parse("", &e) != 0);
+
+    tailrtc_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    tailrtc_t *rtc = tailrtc_create(&cfg);
+    CHECK(rtc != NULL);
+
+    /* More than TAILRTC_OVERLAY_MAX_CIDRS entries is rejected outright. */
+    const char *many[TAILRTC_OVERLAY_MAX_CIDRS + 1];
+    for (int i = 0; i <= TAILRTC_OVERLAY_MAX_CIDRS; i++) {
+        many[i] = "10.126.126.7/32";
+    }
+    CHECK(tailrtc_set_overlay_cidrs(rtc, many, TAILRTC_OVERLAY_MAX_CIDRS + 1) == -1);
+    CHECK(tailrtc_set_overlay_cidrs(rtc, many, TAILRTC_OVERLAY_MAX_CIDRS) == 0);
+
+    /* Live update while the session object exists: allow then deny one /32. */
+    struct sockaddr_in probe;
+    memset(&probe, 0, sizeof(probe));
+    probe.sin_family = AF_INET;
+    probe.sin_addr.s_addr = inet_addr("10.126.126.7");
+    CHECK(tailrtc_addr_in_overlay(rtc, (struct sockaddr_storage *)&probe) == 1);
+
+    const char *other[] = { "10.126.127.0/24" };
+    CHECK(tailrtc_set_overlay_cidrs(rtc, other, 1) == 0);
+    CHECK(tailrtc_addr_in_overlay(rtc, (struct sockaddr_storage *)&probe) == 0);
+
+    /* IPv4-mapped IPv6 sockets compare against IPv4 entries. */
+    const char *v4[] = { "10.126.126.0/24" };
+    CHECK(tailrtc_set_overlay_cidrs(rtc, v4, 1) == 0);
+    struct sockaddr_in6 mapped;
+    memset(&mapped, 0, sizeof(mapped));
+    mapped.sin6_family = AF_INET6;
+    mapped.sin6_addr.s6_addr[10] = 0xff;
+    mapped.sin6_addr.s6_addr[11] = 0xff;
+    mapped.sin6_addr.s6_addr[12] = 10;
+    mapped.sin6_addr.s6_addr[13] = 126;
+    mapped.sin6_addr.s6_addr[14] = 126;
+    mapped.sin6_addr.s6_addr[15] = 9;
+    CHECK(tailrtc_addr_in_overlay(rtc, (struct sockaddr_storage *)&mapped) == 1);
+
+    tailrtc_destroy(rtc);
+}
+
+static void run_overlay_only_rejection_scenario(void)
 {
     session_cb_state_t cb_state;
     memset(&cb_state, 0, sizeof(cb_state));
@@ -1075,10 +1142,16 @@ static void run_tailscale_only_rejection_scenario(void)
     cfg.user_data = &cb_state;
     cfg.on_connected = on_connected_cb;
     cfg.on_disconnected = on_disconnected_cb;
-    cfg.tailscale_only = 1;
+    cfg.overlay_only = 1;
 
     tailrtc_t *rtc = tailrtc_create(&cfg);
     CHECK(rtc != NULL);
+
+    /* An invalid entry is rejected and leaves the (empty) allowlist untouched. */
+    const char *bad[] = { "10.126.126.0/24", "nonsense" };
+    CHECK(tailrtc_set_overlay_cidrs(rtc, bad, 2) == -1);
+    const char *ranges[] = { "100.64.0.0/10", "fd7a:115c:a1e0::/48" };
+    CHECK(tailrtc_set_overlay_cidrs(rtc, ranges, 2) == 0);
 
     uint16_t server_port = tailrtc_local_port(rtc);
     CHECK(server_port > 0);
@@ -1192,8 +1265,11 @@ int main(void)
     /* Scenario 4: Dual-stack IPv6 [::1] loopback session (ICE/STUN + DTLS + SRTP video) */
     run_ipv6_loopback_session_scenario();
 
-    /* Scenario 5: Tailscale-only enforcement rejects non-Tailscale candidates & packets */
-    run_tailscale_only_rejection_scenario();
+    /* Scenario 5: overlay-only enforcement rejects candidates & packets outside the allowlist */
+    run_overlay_only_rejection_scenario();
+
+    /* Scenario 6: overlay allowlist parsing and matching */
+    run_overlay_cidr_parse_scenario();
 
     printf("test_session: PASS\n");
     return 0;

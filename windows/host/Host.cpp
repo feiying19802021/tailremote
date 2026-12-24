@@ -3,6 +3,7 @@
 #include "HostInternal.h"
 #include "DisplayModes.h"
 #include "Firewall.h"
+#include "Preferences.h"
 #include "Service.h"
 #include "SettingsStore.h"
 #include "VirtualDisplay.h"
@@ -68,6 +69,27 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         state.directCfg.token = generateDirectToken();
         if (!state.directCfg.token.empty()) saveDirectConfig(state.directCfg);
     }
+    // EasyTier settings: the host owns them, and the panel/CLI change them through the
+    // loopback management API (POST /api/easytier/config) with the per-boot local key.
+    state.easyCfg = test ? easytier::Config{} : easytier::load();
+    if (test) {
+        // The fixture has no easytier-core child: it pretends the overlay is up so the
+        // overlay listener and its rules can be exercised over loopback.
+        state.easyCfg.enabled = true;
+        state.easyCfg.subnet = easytier::kDefaultSubnet;
+    }
+    if (state.easyCfg.enabled && state.easyCfg.shareToken.empty()) {
+        std::string tokenErr;
+        state.easyCfg.shareToken = generateDirectToken(&tokenErr);
+        if (state.easyCfg.shareToken.empty() && errOut) {
+            *errOut = tokenErr.empty() ? "Failed to generate overlay passcode" : tokenErr;
+            return false;
+        }
+        if (!state.easyCfg.shareToken.empty() && !test) easytier::save(state.easyCfg);
+    }
+    // Stable address derivation and EasyTier instance identity. MachineGuid-based, so
+    // the address survives restarts while the peer set is allowed to change.
+    const std::string machineId = test ? std::string("tailremote-http-fixture") : easytier::machineIdentity();
     state.restorePending = state.physicalModes;
 
     http::Server server;
@@ -81,8 +103,18 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     std::unique_ptr<http::Server> directServer;
     std::thread directThread;
 
+    std::mutex overlayServerMutex;
+    std::string boundOverlayIp;
+    int boundOverlayPort = 0;
+    std::unique_ptr<http::Server> overlayServer;
+    std::thread overlayThread;
+
     auto& mutex = state.mutex;
-    auto& net = state.net;
+    auto& overlay = state.overlay;
+    auto& easyCfg = state.easyCfg;
+    auto& easySupervisor = state.easySupervisor;
+    auto& easyAccess = state.easyAccess;
+    auto& overlayError = state.overlayError;
     auto& directCfg = state.directCfg;
     auto& directError = state.directError;
     auto& lastSessionError = state.lastSessionError;
@@ -95,38 +127,39 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     auto& restorePending = state.restorePending;
     auto& idleSince = state.idleSince;
 
+    // Status adapter: supervisor liveness + cached `easytier-cli -o json` rows. The
+    // fixture fills the same shape from its options instead of running any child.
     auto refresh = [&] {
-        bool wasConnected = false;
-        {
-            std::lock_guard lock(mutex);
-            wasConnected = !net.authority.empty();
-        }
-        auto attempt = [&]() -> TailnetResult {
-            TailnetResult r;
-            if (test) {
-                r.net.ip = "127.0.0.1";
-                return r;
+        Overlay next;
+        if (test) {
+            next.enabled = true;
+            next.running = true;
+            next.mode = easytier::modeName(easyCfg.mode);
+            next.networkName = easyCfg.networkName;
+            next.subnet = easyCfg.subnet;
+            next.shareToken = easyCfg.shareToken;
+            next.ip = !easyCfg.virtualIpv4.empty() ? easyCfg.virtualIpv4
+                                                   : (options ? options->overlayIpv4 : std::string("10.126.126.5"));
+            next.hostname = deviceName();
+            if (!next.ip.empty()) {
+                next.authority = next.ip + ":" + std::to_string(easytier::kOverlayPort);
+                for (const auto& ip : (options ? options->overlayPeers : std::vector<std::string>{})) {
+                    next.peerIpv4s.push_back(ip);
+                    OverlayPeer p;
+                    p.id = ip;
+                    p.name = ip;
+                    p.ipv4 = ip;
+                    p.cost = "p2p";
+                    p.networkPath = "direct";
+                    p.online = true;
+                    next.peers.push_back(std::move(p));
+                }
             }
-            r = readTailnet();
-            if (!r.ok()) return r;
-            if (!configureServe(r.net, r.error, &r.errKind)) {
-                if (r.errKind == TailnetErrKind::None) r.errKind = TailnetErrKind::Fatal;
-            }
-            return r;
-        };
-        TailnetResult res = attempt();
-        if (!res.ok() && res.errKind == TailnetErrKind::Transient && wasConnected) {
-            for (int i = 0; i < 10 && !quitting; ++i) Sleep(200);
-            if (quitting) return;
-            res = attempt();
-        }
-        Tailnet current = std::move(res.net);
-        if (!res.ok()) {
-            current.authority.clear();
-            current.error = res.error;
+        } else {
+            next = easytier::readOverlay(easyCfg, &easySupervisor, easyAccess, machineId);
         }
         std::lock_guard lock(mutex);
-        net = std::move(current);
+        overlay = std::move(next);
     };
     state.available = [test, fixtureWindow, testOutput] {
         auto outputs = displays();
@@ -160,7 +193,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                !state.localKey.empty() &&
                constantTimeEqual(r.get_header_value(settings::kLocalKeyHeader), state.localKey);
     };
-    registerTailnetAuth(server, state);
+    registerLocalAuth(server, state);
     updaterMgr.setOnStateChanged([&](const updater::RemoteSnapshot& snap) {
         if (quitting) return;
         auto msgDoc = MutJsonDoc::object();
@@ -184,6 +217,70 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         if (directThread.joinable()) directThread.join();
         directServer.reset();
         boundDirectPort = 0;
+    };
+
+    // Dedicated overlay listener: bound to this node's EasyTier virtual IPv4 on 7443
+    // (the LAN Direct listener stays on 0.0.0.0:7444). Rebound whenever the virtual
+    // address changes, on the same throttled path that refreshes the status.
+    auto stopOverlayServerLocked = [&] {
+        if (overlayServer) overlayServer->stop();
+        if (overlayThread.joinable()) overlayThread.join();
+        overlayServer.reset();
+        boundOverlayIp.clear();
+        boundOverlayPort = 0;
+    };
+    auto applyOverlayListener = [&]() -> bool {
+        std::string wantIp;
+        std::string token;
+        bool enabled = false;
+        {
+            std::lock_guard lock(mutex);
+            wantIp = overlay.running ? overlay.ip : std::string();
+            token = easyCfg.shareToken;
+            enabled = easyCfg.enabled;
+        }
+        std::lock_guard olock(overlayServerMutex);
+        if (!enabled || wantIp.empty() || token.empty()) {
+            if (overlayServer || !boundOverlayIp.empty()) {
+                stopOverlayServerLocked();
+                authFailures.clear();
+            }
+            return true;
+        }
+        if (overlayServer && boundOverlayIp == wantIp) return true;
+        auto srv = std::make_unique<http::Server>();
+        if (!srv->wsaOk()) {
+            overlayError = "Winsock initialization failed for the EasyTier listener";
+            return false;
+        }
+        registerOverlayAuth(*srv, state);
+        registerCommonRoutes(*srv, ListenerMode::Overlay, state);
+        const int bindPort = test ? 0 : int(easytier::kOverlayPort);
+        const char* bindHost = test ? "127.0.0.1" : wantIp.c_str();
+        int actualPort = 0;
+        if (test) {
+            actualPort = srv->bind_to_any_port(bindHost);
+        } else if (srv->bind_to_port(bindHost, bindPort)) {
+            actualPort = bindPort;
+        }
+        if (actualPort <= 0) {
+            overlayError = "Could not bind the EasyTier listener on " + wantIp + ":7443";
+            return false;
+        }
+        stopOverlayServerLocked();
+        http::Server* raw = srv.get();
+        std::thread nextThread([raw] { raw->listen_after_bind(); });
+        // Park the accept loop in the tracked member (as the Direct listener does): a local
+        // std::thread that goes out of scope joinable calls std::terminate, which killed the
+        // process seconds after the overlay listener started. `stopOverlayServerLocked()` above
+        // already joined the previous one, so this assignment is safe.
+        overlayThread = std::move(nextThread);
+        overlayServer = std::move(srv);
+        boundOverlayIp = wantIp;
+        boundOverlayPort = actualPort;
+        authFailures.clear();
+        overlayError.clear();
+        return true;
     };
 
     bool directFirewallSynced = true;
@@ -243,7 +340,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             return false;
         }
         registerDirectAuth(*srv, state);
-        registerCommonRoutes(*srv, true, state);
+        registerCommonRoutes(*srv, ListenerMode::Direct, state);
 
         if (!srv->bind_to_port(options ? "127.0.0.1" : "0.0.0.0", next.port)) {
             std::string err = "Could not bind Direct Network port " + std::to_string(next.port);
@@ -290,7 +387,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         std::condition_variable cv;
         bool running = false;
         bool finished = false;
-        std::vector<TailnetPeer> partial;
+        std::vector<OverlayPeer> partial;
         std::thread worker;
     } progDisc;
     auto joinProgDisc = [&] {
@@ -303,22 +400,22 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         if (toJoin.joinable()) toJoin.join();
     };
 
-    registerCommonRoutes(server, false, state);
+    registerCommonRoutes(server, ListenerMode::Local, state);
     server.Get("/api/peers", [&](const Req& r, Res& res){
         if (!state.local(r)) return replyError(res, "Local settings required", 403);
         if (!test) updaterMgr.checkIfStale(resolvedLanguage(), skippedUpdateVersion());
-        std::vector<TailnetPeer> peers;
+        std::vector<OverlayPeer> peers;
         bool online = false;
-        {std::lock_guard lock(mutex); online = !net.authority.empty(); peers = net.peers;}
-        auto writePeers = [&](const std::vector<TailnetPeer>& list, bool complete) {
+        {std::lock_guard lock(mutex); online = overlay.running; peers = overlay.peers;}
+        auto writePeers = [&](const std::vector<OverlayPeer>& list, bool complete) {
             auto outDoc = MutJsonDoc::array();
             for (const auto& p : list) {
                 auto row = outDoc.root().pushObj();
                 row.set("id", p.id)
                    .set("name", p.name)
-                   .set("dns", p.dns)
-                   .set("os", p.os)
-                   .set("url", p.url.empty() ? (p.dns.empty() ? std::string() : ("https://" + p.dns + ":7443")) : p.url)
+                   .set("ipv4", p.ipv4)
+                   .set("url", p.url.empty() ? (p.ipv4.empty() ? std::string() : easytier::overlayBaseURL(p.ipv4))
+                                             : p.url)
                    .set("deviceType", p.deviceType.empty() ? "laptop" : p.deviceType)
                    .set("available", p.available)
                    .set("canWake", !p.lan.empty())
@@ -330,6 +427,9 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                 }
                 if (p.latencyMs) row.set("latencyMs", *p.latencyMs);
                 if (!p.networkPath.empty()) row.set("networkPath", p.networkPath);
+                if (!p.cost.empty()) row.set("cost", p.cost);
+                if (!p.lossRate.empty()) row.set("loss", p.lossRate);
+                if (!p.tunnelProto.empty()) row.set("tunnel", p.tunnelProto);
                 if (!p.lastSeen.empty()) row.set("lastSeen", p.lastSeen);
             }
             res.set_header("X-Discovery-Complete", complete ? "1" : "0");
@@ -339,7 +439,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
 
         const bool progressive = r.has_param("progressive") && r.get_param_value("progressive") == "1";
         if (!progressive) {
-            auto found = availableDesktops(peers);
+            auto found = availableOverlayPeers(peers, &easyAccess);
             return writePeers(found, true);
         }
 
@@ -351,7 +451,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             if (ec == std::errc{} && end == val.data() + val.size()) seen = static_cast<size_t>(parsed);
         }
         std::thread prevWorker;
-        std::vector<TailnetPeer> snapshot;
+        std::vector<OverlayPeer> snapshot;
         bool complete = true;
         {
             std::unique_lock lock(progDisc.mu);
@@ -360,8 +460,8 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                 progDisc.running = true;
                 progDisc.finished = false;
                 progDisc.partial.clear();
-                progDisc.worker = std::thread([&progDisc, peers = std::move(peers)]() {
-                    auto finalList = availableDesktops(peers, [&](const std::vector<TailnetPeer>& partial) {
+                progDisc.worker = std::thread([&progDisc, peers = std::move(peers), &easyAccess]() {
+                    auto finalList = availableOverlayPeers(peers, &easyAccess, [&](const std::vector<OverlayPeer>& partial) {
                         std::lock_guard lk(progDisc.mu);
                         progDisc.partial = partial;
                         progDisc.cv.notify_all();
@@ -398,6 +498,72 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         auto outDoc = MutJsonDoc::object();
         outDoc.root().set("ok", true);
         reply(res, outDoc);
+    });
+    // EasyTier configuration from the panel or `tailremote easytier ...`. Secrets are
+    // accepted here (over the loopback management channel only) and stored in the ACL sidecar.
+    server.Post("/api/easytier/config", [&](const Req& r, Res& res){
+        if (!state.local(r) || (test && !options)) return replyError(res, "Local access required.", 403);
+        auto bodyDoc = parseBody(r.body);
+        if (!bodyDoc) return replyError(res, "Invalid JSON body", 400);
+        easytier::Update update;
+        std::string parseErr;
+        if (!easytier::parseUpdate(bodyDoc.root(), update, &parseErr)) {
+            return replyError(res, parseErr.empty() ? "Invalid EasyTier settings" : parseErr, 400);
+        }
+        easytier::Config next;
+        {
+            std::lock_guard lock(mutex);
+            next = easyCfg;
+        }
+        easytier::applyUpdate(next, update);
+        if (next.enabled && next.shareToken.empty()) {
+            std::string tokenErr;
+            next.shareToken = generateDirectToken(&tokenErr);
+            if (next.shareToken.empty()) {
+                return replyError(res, tokenErr.empty() ? "Failed to generate overlay passcode" : tokenErr, 500);
+            }
+        }
+        std::vector<std::shared_ptr<Session>> revoked;
+        std::string saveErr;
+        // Validate before anything is stored or applied (also in fixture mode). A
+        // disabled overlay may hold an incomplete draft configuration.
+        if (next.enabled && !easytier::validate(next, &saveErr)) {
+            return replyError(res, saveErr.empty() ? "Invalid EasyTier settings" : saveErr, 400);
+        }
+        if (!test && !easytier::save(next, &saveErr)) {
+            return replyError(res, saveErr.empty() ? "Could not save EasyTier settings" : saveErr, 500);
+        }
+        {
+            std::lock_guard lock(mutex);
+            const bool tokenChanged = easyCfg.shareToken != next.shareToken;
+            const bool disabled = easyCfg.enabled && !next.enabled;
+            easyCfg = next;
+            if (disabled || tokenChanged) {
+                for (auto it = sessions.begin(); it != sessions.end(); ) {
+                    if (!it->second.direct) {
+                        revoked.push_back(std::move(it->second.session));
+                        it = sessions.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+            }
+        }
+        // Restart (or stop) the supervised child immediately. The virtual address and
+        // the peer allowlist follow on the next maintenance pass (<= 5 s), which keeps
+        // this request off the easytier-cli timeout.
+        easySupervisor.configure(next, machineId);
+        easySupervisor.tick();
+        easyAccess.invalidate();
+        if (test) refresh();
+        applyOverlayListener();
+        auto outDoc = MutJsonDoc::object();
+        {
+            std::lock_guard lock(mutex);
+            outDoc = easytier::overlayConfigDoc(easyCfg, overlay, true);
+        }
+        reply(res, outDoc);
+        // Release revoked overlay sessions after both locks.
     });
     server.Post("/api/direct", [&](const Req& r, Res& res){
         if (!state.local(r) || (test && !options)) return replyError(res, "Local access required.", 403);
@@ -466,9 +632,18 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         }
     }
     rtc.startHevcProbe();
-    if (test) refresh();
+    // EasyTier runs as a child of this process, which is the LocalSystem TailRemote
+    // service when the service is installed: the overlay is therefore already up on
+    // the lock screen before anyone signs in (that is what Tailscale Unattended Mode
+    // used to provide). Start it before the first status read.
+    if (!test) {
+        easySupervisor.configure(easyCfg, machineId);
+        easySupervisor.tick();
+    }
+    if (options && options->listening) options->listening(state.port);
+    refresh();
+    applyOverlayListener();
     std::jthread maintenance([&](std::stop_token stop){
-        if (!test && !stop.stop_requested() && !quitting) refresh();
         unsigned ticks = 0;
         bool powerActive = false;
         while (!stop.stop_requested() && !quitting) {
@@ -529,7 +704,17 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                     directBindPending.store(false, std::memory_order_release);
                 }
             }
-            if (!test && ticks % 25 == 0) {
+            if (!test && ticks % 2 == 0) {
+                // Supervise the child: relaunch with exponential backoff (30 s cap).
+                easySupervisor.tick();
+            }
+            if (ticks % 25 == 0) {
+                // Keep the overlay listener on the current virtual IPv4 and the
+                // status snapshot fresh (easytier-cli results are cached for 5 s).
+                if (!test) refresh();
+                applyOverlayListener();
+            }
+            if (!test && ticks % 10 == 0) {
                 settings::refreshLocalKeyAcl({}, true);
             }
             if (!test && ticks == 75 && !rtc.hevcSupported()) {
@@ -555,16 +740,24 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             bool online = false;
             {
                 std::lock_guard lock(mutex);
-                online = !net.authority.empty();
+                online = overlay.running;
             }
             if ((online && ticks % 100 == 0) || (!online && ticks % 40 == 0)) refresh();
         }
         if (powerActive) SetThreadExecutionState(ES_CONTINUOUS);
         server.stop();
     });
-    if (options && options->listening) options->listening(state.port);
+    if (options && options->overlayListening && test) {
+        std::lock_guard olock(overlayServerMutex);
+        if (boundOverlayPort > 0) options->overlayListening(boundOverlayPort);
+    }
     server.listen_after_bind();
     stopDirectServer();
+    {
+        std::lock_guard olock(overlayServerMutex);
+        stopOverlayServerLocked();
+    }
+    easySupervisor.stop();
     maintenance.request_stop();
     maintenance.join();
     joinProgDisc();

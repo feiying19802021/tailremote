@@ -8,7 +8,7 @@
 
 namespace tv {
 
-struct TailnetPeer;
+struct OverlayPeer;
 
 struct LanInterface {
     std::string name;
@@ -21,9 +21,9 @@ struct LanInterface {
 };
 
 struct CachedPeerWol {
-    std::string id;
+    std::string id;          // stable EasyTier peer id
     std::string name;
-    std::string dns;
+    std::string ipv4;        // EasyTier virtual IPv4 (empty once the peer left the network)
     std::string deviceType;
     std::string mac;
     std::string ip;
@@ -35,10 +35,11 @@ struct CachedPeerWol {
 
 struct WakeResult {
     bool ok = false;
-    bool relayed = false;
+    bool relayed = false;      // cross-host WoL relay is not available in EasyTier mode
     std::string mac;
     std::string via;
     std::string error;
+    std::string code;          // stable code, e.g. "wake-relay-unavailable"
     int httpStatus = 200;
 };
 
@@ -69,13 +70,15 @@ std::vector<LanInterface> activeLanInterfaces();
 bool sendMagicPacket(std::string_view mac, std::string_view broadcast, std::string* errOut = nullptr, int* statusOut = nullptr);
 
 std::vector<CachedPeerWol> loadCachedPeers();
-void cacheOnlinePeers(const std::vector<TailnetPeer>& peers);
+void cacheOnlinePeers(const std::vector<OverlayPeer>& peers);
 std::optional<CachedPeerWol> findCachedPeer(std::string_view query);
 
+// Same-LAN broadcast wake only. Cross-host WoL relay (the old tailscale-HTTPS
+// `POST https://<peer-dns>:7443/api/wake` path) is retired with EasyTier, so a
+// target that is not on a local subnet returns the "wake-relay-unavailable" code.
 WakeResult wakeInterfaces(
     const std::vector<LanInterface>& interfaces,
     std::string_view broadcastOverride,
-    const std::vector<TailnetPeer>& onlinePeers,
     std::string_view localDeviceName);
 #endif
 

@@ -318,6 +318,13 @@ static void on_rtc_datachannel_message(void *userdata, const uint8_t *data, size
 }
 
 tailrtc_t *tr_host_create_rtc(tr_session_t *s) {
+    /* Omarchy hosts keep the Tailscale overlay contract: the virtual network is
+     * Tailscale's CGNAT/ULA space, so ICE and UDP are only accepted from it. */
+    static const char *const kTailnetCidrs[] = {
+        "100.64.0.0/10",
+        "fd7a:115c:a1e0::/48"
+    };
+
     tailrtc_config_t rcfg;
     memset(&rcfg, 0, sizeof(rcfg));
     rcfg.user_data = s;
@@ -330,9 +337,20 @@ tailrtc_t *tr_host_create_rtc(tr_session_t *s) {
     rcfg.max_bitrate_bps = s->max_bitrate_bps;
     rcfg.min_bitrate_bps = 300000u;
     rcfg.mtu = 1200;
-    rcfg.tailscale_only = (!s->direct && !s->host->cfg.allow_local_offer) ? 1 : 0;
+    const int overlay_only = (!s->direct && !s->host->cfg.allow_local_offer) ? 1 : 0;
+    rcfg.overlay_only = overlay_only;
 
-    return tailrtc_create(&rcfg);
+    tailrtc_t *rtc = tailrtc_create(&rcfg);
+    if (!rtc) {
+        return NULL;
+    }
+    if (overlay_only &&
+        tailrtc_set_overlay_cidrs(rtc, kTailnetCidrs,
+                                  (int)(sizeof(kTailnetCidrs) / sizeof(kTailnetCidrs[0]))) != 0) {
+        tailrtc_destroy(rtc);
+        return NULL;
+    }
+    return rtc;
 }
 
 tr_capture_t *tr_host_create_capture(tr_session_t *s) {

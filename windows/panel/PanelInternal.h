@@ -43,6 +43,7 @@ using Microsoft::WRL::ComPtr;
 constexpr wchar_t mainClass[] = L"TailRemote.NativePanel";
 constexpr wchar_t portClass[] = L"TailRemote.PortPopover";
 constexpr wchar_t vddClass[] = L"TailRemote.VddDialog";
+constexpr wchar_t etClass[] = L"TailRemote.EasyTierDialog";
 
 
 constexpr UINT fetched = WM_APP + 1, discovered = WM_APP + 2, serviceDone = WM_APP + 3, directDone = WM_APP + 4,
@@ -50,14 +51,14 @@ constexpr UINT fetched = WM_APP + 1, discovered = WM_APP + 2, serviceDone = WM_A
                directToggleStepDone = WM_APP + 8, vddStageMsg = WM_APP + 9, vddInstallDone = WM_APP + 10,
                triggerManualUpdateCheck = WM_APP + 20,
                triggerSilentUpdateCheck = WM_APP + 21, uiaActivateMsg = WM_APP + 22,
-               wakeDone = WM_APP + 23;
+               wakeDone = WM_APP + 23, easyTierDone = WM_APP + 24, easyTierToggleStepDone = WM_APP + 25;
 
 enum ID {
     QR = 10,
     Copy = 11,
     Login = 13,
     RemoteUnlock = 15,
-    TabTailscale = 20,
+    TabEasyTier = 20,
     TabDirect = 21,
     DirToggle = 22,
     DirPortPill = 23,
@@ -68,16 +69,24 @@ enum ID {
     WinMinBtn = 28,
     WinCloseBtn = 29,
     FooterVersion = 30,
-    TsOpenConsole = 31,
-    TsCopyAiBtn = 32,
+    EtSettingsBtn = 31,
+    EtCopyAiBtn = 32,
     DirCopyAiBtn = 33,
+    EtToggle, EtIpv4Pill,
     StatusLabel, SectionLabel, HostLabel, HintLabel, DirectTitle, DirectSubtitle, NoInterface,
     PeersTitle, EmptyLabel, FirstPeer
 };
 enum PortPopID { PortEdit = 151, PortApply = 152 };
 enum VddID { VddInstall = 301, VddCancel = 302 };
+enum EtDialogID {
+    EtModeCombo = 401, EtServerUrlEdit = 402, EtNodesEdit = 403, EtNameEdit = 404, EtSecretEdit = 405,
+    EtIpv4Edit = 406, EtSubnetEdit = 407, EtHostnameEdit = 408, EtMtuEdit = 409, EtApplyBtn = 410,
+    EtCancelBtn = 411, EtStatusLabel = 412, EtServerUrlLabel = 413, EtNodesLabel = 414,
+    EtNameLabel = 415, EtSecretLabel = 416, EtIpv4Label = 417, EtSubnetLabel = 418,
+    EtHostnameLabel = 419, EtMtuLabel = 420, EtModeLabel = 421,
+};
 
-enum class ShareTab { Tailscale, Direct };
+enum class ShareTab { EasyTier, Direct };
 
 constexpr int kRowH = 56;
 constexpr int kHeaderH = 48;
@@ -117,6 +126,17 @@ struct DialogState {
     std::wstring portHintText;
     bool portHintError = false;
     bool portApplying = false;
+
+    // EasyTier settings dialog (mode + fields, applied through POST /api/easytier/config).
+    HWND etWindow = nullptr, etModeCombo = nullptr, etServerUrlEdit = nullptr, etNodesEdit = nullptr,
+        etNameEdit = nullptr, etSecretEdit = nullptr, etIpv4Edit = nullptr, etSubnetEdit = nullptr,
+        etHostnameEdit = nullptr, etMtuEdit = nullptr, etApplyBtn = nullptr, etCancelBtn = nullptr,
+        etStatusLabel = nullptr, etModeLabel = nullptr, etServerUrlLabel = nullptr, etNodesLabel = nullptr,
+        etNameLabel = nullptr, etSecretLabel = nullptr, etIpv4Label = nullptr, etSubnetLabel = nullptr,
+        etHostnameLabel = nullptr, etMtuLabel = nullptr;
+    bool etApplying = false;
+    std::wstring etHintText;
+    bool etHintError = false;
 
     std::optional<tv::updater::UpdateInfo> activeUpdateInfo;
     std::string activeUpdateCurrentVer;
@@ -191,6 +211,11 @@ void openPortPopover();
 void applyPortFromPopover();
 LRESULT CALLBACK vddProc(HWND w, UINT msg, WPARAM a, LPARAM b);
 void openVddDialog();
+// EasyTier settings dialog: mode, config server URL, nodes, network name/secret,
+// virtual address, network range, hostname and MTU.
+LRESULT CALLBACK etProc(HWND w, UINT msg, WPARAM a, LPARAM b);
+void openEasyTierSettings();
+void applyEasyTierFromDialog();
 void startUpdateCheck(bool manual);
 void promptAvailableUpdate();
 void startUpdateInstall();

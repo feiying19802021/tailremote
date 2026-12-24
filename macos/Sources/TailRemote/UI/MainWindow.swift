@@ -15,7 +15,7 @@ final class HubViewController: NSViewController {
 
     // Titlebar controls
     let titlebarTabsContainer = ThemedView(style: .fill(.labelColor, alpha: 0.06))
-    var tailscaleTabBtn: ShareTabButton!
+    var easyTierTabBtn: ShareTabButton!
     var directTabBtn: ShareTabButton!
     let statusPill = ThemedView(pill: true)
     private let statusDot = HubTheme.makeDot(size: 7, color: .systemGreen)
@@ -30,7 +30,7 @@ final class HubViewController: NSViewController {
     private let shareTitleLabel = HubTheme.makeLabel("", size: 12, weight: .semibold, color: .secondaryLabelColor)
     var permissionsBanner: PermissionsBanner!
     let shareCard = HubTheme.makeCard(cornerRadius: 14, hasShadow: true)
-    let tailscaleCard = TailscaleShareCard()
+    let easyTierCard = EasyTierShareCard()
     let directCard = DirectShareCard()
 
     // Devices section
@@ -99,11 +99,11 @@ final class HubViewController: NSViewController {
         titlebarContainer.addSubview(titlebarBar)
         rootView.addSubview(titlebarContainer)
 
-        tailscaleTabBtn = ShareTabButton(title: "Tailscale") { [weak self] in self?.model.shareTab = .tailscale }
+        easyTierTabBtn = ShareTabButton(title: "EasyTier") { [weak self] in self?.model.shareTab = .easytier }
         directTabBtn = ShareTabButton(title: "LAN / VPN") { [weak self] in self?.model.shareTab = .direct }
         titlebarTabsContainer.layer?.cornerRadius = 8
         titlebarTabsContainer.layer?.cornerCurve = .continuous
-        let tabsStack = HubTheme.makeStack([tailscaleTabBtn.control, directTabBtn.control], orientation: .horizontal, alignment: .centerY, spacing: 2)
+        let tabsStack = HubTheme.makeStack([easyTierTabBtn.control, directTabBtn.control], orientation: .horizontal, alignment: .centerY, spacing: 2)
         titlebarTabsContainer.addSubview(tabsStack)
         tabsStack.pinEdges(to: titlebarTabsContainer, inset: 2)
 
@@ -151,7 +151,7 @@ final class HubViewController: NSViewController {
 
         // Share section
         permissionsBanner = PermissionsBanner { [weak self] kind in self?.model.requestPermission(kind) }
-        let shareCardContent = HubTheme.makeStack([tailscaleCard.view, directCard.view], orientation: .vertical, alignment: .width, spacing: 0)
+        let shareCardContent = HubTheme.makeStack([easyTierCard.view, directCard.view], orientation: .vertical, alignment: .width, spacing: 0)
         shareCard.addSubview(shareCardContent)
         shareCardContent.pinEdges(to: shareCard, inset: 16)
 
@@ -231,8 +231,17 @@ final class HubViewController: NSViewController {
     }
 
     private func bindCallbacks() {
-        tailscaleCard.onCopyLink = { [weak self] in self?.model.copyURL() }
-        tailscaleCard.onCopyErrorForAI = { [weak self] in self?.model.copyTroubleshootingForAI(.tailscale) }
+        easyTierCard.onCopyLink = { [weak self] in self?.model.copyEasyTierURL() }
+        easyTierCard.onCopyErrorForAI = { [weak self] in self?.model.copyTroubleshootingForAI(.easytier) }
+        easyTierCard.onToggleEnabled = { [weak self] enabled, address in
+            self?.model.setEasyTierConfig(enabled: enabled, configServerURL: address)
+        }
+        easyTierCard.onCommitAddress = { [weak self] address in
+            self?.model.commitEasyTierAddress(address)
+        }
+        // The overlay shares the Direct passcode, so rotating it here rotates the same token (and
+        // onDirectConfigChanged rebinds the overlay listener with the new value).
+        easyTierCard.onRotateToken = { [weak self] in self?.model.rotateDirectToken() }
 
         directCard.onToggleEnabled = { [weak self] in self?.model.setDirectEnabled($0) }
         directCard.onSelectAddress = { [weak self] in self?.model.selectedDirectAddress = $0 }
@@ -269,13 +278,14 @@ final class HubViewController: NSViewController {
         let permissionsReady = state.screenRecording && state.accessibility
 
         // Titlebar tabs & right controls
-        let tsActive = state.remoteURL != nil && state.networkError == nil
+        // An overlay node with no peers is still shareable, so only the node state lights the tab.
+        let easyTierActive = state.easyTier.running
         let dnActive = state.directEnabled && state.directError == nil
-        tailscaleTabBtn.update(selected: state.shareTab == .tailscale, active: tsActive)
+        easyTierTabBtn.update(selected: state.shareTab == .easytier, active: easyTierActive)
         directTabBtn.update(selected: state.shareTab == .direct, active: dnActive)
         titlebarTabsContainer.isHidden = !permissionsReady
 
-        let online = tsActive || dnActive
+        let online = easyTierActive || dnActive
         let ready = online && permissionsReady
         statusLabel.stringValue = !online
             ? lang.t("status.offline")
@@ -297,12 +307,12 @@ final class HubViewController: NSViewController {
             directCard.closePortPopover()
             permissionsBanner.update(state: state, lang: lang)
         } else {
-            let showTailscale = state.shareTab == .tailscale
-            tailscaleCard.view.isHidden = !showTailscale
-            directCard.view.isHidden = showTailscale
-            if showTailscale {
+            let showEasyTier = state.shareTab == .easytier
+            easyTierCard.view.isHidden = !showEasyTier
+            directCard.view.isHidden = showEasyTier
+            if showEasyTier {
                 directCard.closePortPopover()
-                tailscaleCard.update(state: state, lang: lang)
+                easyTierCard.update(state: state, lang: lang)
             } else {
                 directCard.update(state: state, lang: lang)
             }
@@ -318,13 +328,12 @@ final class HubViewController: NSViewController {
             emptyCard.isHidden = false
             peersCard.isHidden = true
             clearPeerRowsIfNeeded()
-            let showAI = !AITroubleshoot.isSimpleTailscalePrerequisite(error)
-            let tunRequired = error == TSAccess.AccessError.tunRequired.errorDescription
+            let showAI = !AITroubleshoot.isSimpleOverlayPrerequisite(error)
+            let overlayHint = EasyTierAccess.problemHint(for: error)
             emptyIconView.image = HubTheme.symbolImage("wifi.exclamationmark", size: 22, weight: .regular)
             emptyTitleLabel.stringValue = lang.t("devices.errorTitle")
-            emptySubtitleLabel.stringValue = tunRequired
-                ? lang.t("tailscale.tunRequired")
-                : (showAI ? lang.t("ai.tailscaleFailed") : error)
+            emptySubtitleLabel.stringValue = overlayHint
+                ?? (showAI ? lang.t("ai.easyTierFailed") : error)
             emptyAICopyButton.isHidden = !showAI
             if showAI {
                 configureAICopyButton(emptyAICopyButton, copied: state.aiCopiedTarget == .discovery, lang: lang)

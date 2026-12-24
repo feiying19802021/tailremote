@@ -28,17 +28,40 @@ including HEAD stream alignment; Expect/Continue; small, empty, large fixed-leng
 and chunked uploads with exact byte verification; invalid chunks; FIN, RST, and
 chunked premature EOF cleanup after observing real partial writes; large UTF-8
 filename downloads; missing tokens; stalled downloads, independent connection
-progress and file release; static MIME types, HEAD lengths and traversal; Host,
-Origin, forwarding and Funnel checks; Direct bootstrap, auth cookies, rotation,
-file auth, rate limiting, configuration hot swap, rollback and disable; API size
-boundaries and malformed JSON/framing; coalesced requests; and 20 concurrent mixed
-requests. Upload collision and filename sanitization behavior is also checked.
+progress and file release; static MIME types, HEAD lengths and traversal; Host and
+Origin checks (forwarding headers are never trusted on any listener); EasyTier
+overlay sessions (known peer source, virtual-IPv4 `Host`, passcode bootstrap, cookie,
+same-origin mutation, no Wake-on-LAN relay, redacted config-server secrets); Direct
+bootstrap, auth cookies, rotation, file auth, rate limiting, configuration hot swap,
+rollback and disable; API size boundaries and malformed JSON/framing; coalesced
+requests; and 20 concurrent mixed requests. Upload collision and filename
+sanitization behavior is also checked.
 
 The suite requires immediate final responses for rejected Expect requests and
 connection closure after ambiguous framing or rejection with an unread body.
 Unpadded fixed-length and chunked pipelines verify that prefetched bytes survive
-request boundaries. The fixture uses a loopback Direct listener. It cannot exercise
-the production SYSTEM tailscaled peer check.
+request boundaries. The fixture uses a loopback Direct listener and a loopback
+EasyTier overlay listener; the overlay virtual IPv4 (`10.126.126.x`) is a fixture
+value, not a bound adapter. Real EasyTier supervision (the LocalSystem service
+spawning `easytier-core.exe`) and the peer-IP allowlist of a live TUN interface
+cannot be exercised here; the pure mapping/validation logic is covered by
+`windows/tests/test_easytier.cpp` instead.
+
+## Overlay fixture
+
+The launcher takes two optional arguments after the local-key path:
+
+```text
+tailremote-http-test.exe <webDir> <transferDir> <localKeyPath> [overlayPeersCsv] [overlayIpv4]
+```
+
+`overlayPeersCsv` is the source-address allowlist the overlay listener accepts (default
+`127.0.0.1`, so the loopback fixture counts as a known peer), and `overlayIpv4` is the
+virtual address this node pretends to own (default `10.126.126.5`). The fixture prints
+the management port first, then `OVERLAY <port>` for the overlay listener, which is
+bound to loopback with an ephemeral port while the `Host` check still expects
+`10.126.126.5:7443`. `OverlayPeerDenied` overrides the allowlist so the same requests
+are refused for an unknown peer.
 
 ## Fixture hooks
 

@@ -17,7 +17,7 @@ final class ServiceSettingsTests: XCTestCase {
     private func makeViewModel() -> HubViewModel {
         HubViewModel(
             host: HostController(),
-            onSyncTailnet: { $0() },
+            onSyncOverlay: { $0() },
             onOpenPeer: { _ in },
             onPeersUpdated: { _ in },
             readRecent: { [:] }

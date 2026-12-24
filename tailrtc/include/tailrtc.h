@@ -10,6 +10,9 @@ extern "C" {
 
 typedef struct tailrtc_s tailrtc_t;
 
+/* Upper bound on overlay CIDR entries accepted by tailrtc_set_overlay_cidrs(). */
+#define TAILRTC_OVERLAY_MAX_CIDRS 64
+
 typedef enum {
     TAILRTC_CODEC_H264 = 0,
     TAILRTC_CODEC_H265 = 1
@@ -26,7 +29,7 @@ typedef struct tailrtc_config_s {
     uint32_t max_bitrate_bps;
     uint32_t min_bitrate_bps;
     uint16_t mtu;
-    int tailscale_only; /* 0 = allow any peer (direct/loopback), 1 = Tailscale CGNAT/ULA only */
+    int overlay_only; /* 0 = allow any peer (direct/loopback), 1 = overlay allowlist only */
 } tailrtc_config_t;
 
 typedef struct tailrtc_video_frame_s {
@@ -105,10 +108,20 @@ void tailrtc_set_preferred_codec(tailrtc_t *rtc, const char *codec);
 void tailrtc_set_prefer_h265_main10(tailrtc_t *rtc, int enabled);
 
 /*
- * Enables (1) or disables (0) strict Tailscale-only ICE/UDP enforcement
- * (100.64.0.0/10 and fd7a:115c:a1e0::/48) before calling tailrtc_handle_offer().
+ * Enables (1) or disables (0) strict overlay-only ICE/UDP enforcement against the
+ * allowlist installed by tailrtc_set_overlay_cidrs(). Callers that enable it must
+ * install a non-empty allowlist first, otherwise every peer address is rejected.
  */
-void tailrtc_set_tailscale_only(tailrtc_t *rtc, int enabled);
+void tailrtc_set_overlay_only(tailrtc_t *rtc, int enabled);
+
+/*
+ * Replaces the overlay address allowlist used while overlay_only is enabled.
+ * `cidrs` are IPv4 or IPv6 CIDR strings ("10.126.126.0/24", "10.126.126.7/32"),
+ * up to TAILRTC_OVERLAY_MAX_CIDRS entries. Returns 0 on success, -1 on invalid
+ * input; an invalid list leaves the previous allowlist untouched. Safe to call
+ * while a session is active: the update is published atomically.
+ */
+int tailrtc_set_overlay_cidrs(tailrtc_t *rtc, const char *const *cidrs, int count);
 
 /*
  * Updates BWE bitrate bounds (thread-safe). Pass 0 for min_bps to keep default (300 kbps).

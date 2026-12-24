@@ -21,21 +21,22 @@ static void drawControl(int id) {
                                  : id == SectionLabel || id == PeersTitle    ? fmtMedium.Get()
                                  : id == DirectSubtitle || id == NoInterface ? fmtSmall.Get()
                                                                                         : fmtRegular.Get();
-        bool isErrHint = (id == HintLabel && model.url.empty() && !model.networkError.empty()) ||
+        bool isErrHint = (id == HintLabel && model.url.empty() &&
+                          (!model.easyTierCode.empty() || isEasyTierUnexpectedError())) ||
                          (id == DirectSubtitle && !model.directError.empty());
         COLORREF col = id == HostLabel || id == DirectTitle ? ink
                        : isErrHint                                                         ? warnOrange
                                                                                            : muted;
         drawText(controls[id].text, fmt, 0.0f, 0.0f, float(bw), float(bh), col);
-    } else if (id == TabTailscale || id == TabDirect) {
-        bool isTs = (id == TabTailscale);
-        bool selected = (isTs && shareTab == ShareTab::Tailscale) || (!isTs && shareTab == ShareTab::Direct);
-        bool active = isTs ? (!model.url.empty() && model.networkError.empty())
+    } else if (id == TabEasyTier || id == TabDirect) {
+        bool isEt = (id == TabEasyTier);
+        bool selected = (isEt && shareTab == ShareTab::EasyTier) || (!isEt && shareTab == ShareTab::Direct);
+        bool active = isEt ? (model.easyTierRunning && !model.easyTierIpv4.empty())
                            : (model.directEnabled && model.directError.empty());
         if (!selected && hot) {
             fillRoundRect(0.0f, 0.0f, float(bw), float(bh), pxf(6.0f), btnHover, line, 0.0f, 0.0f);
         }
-        std::wstring label = isTs ? L"Tailscale" : L"LAN / VPN";
+        std::wstring label = isEt ? L"EasyTier" : L"LAN / VPN";
         auto *tf = selected ? fmtTabSemiBold.Get() : fmtTabMedium.Get();
         float tw = measureTextWidth(label, tf);
         float dotD = pxf(6.0f);
@@ -50,6 +51,11 @@ static void drawControl(int id) {
                  selected ? ink : muted);
     } else if (id == DirToggle) {
         drawToggleSwitch(0.0f, 0.0f, float(bw), float(bh), toggleAnim, hot, enabled);
+    } else if (id == EtToggle) {
+        drawToggleSwitch(0.0f, 0.0f, float(bw), float(bh), easyTierToggleAnim, hot, enabled);
+    } else if (id == EtIpv4Pill) {
+        auto *tf = fmtMono ? fmtMono.Get() : fmtSmall.Get();
+        drawText(controls[EtIpv4Pill].text, tf, 0.0f, 0.0f, float(bw), float(bh), muted);
     } else if (id == DirPortPill) {
         auto text = controls[DirPortPill].text;
         auto *tf = fmtMono ? fmtMono.Get() : fmtSmall.Get();
@@ -74,13 +80,13 @@ static void drawControl(int id) {
                         sw, st.Get());
         rt->DrawLine(D2D1::Point2F(cx, cy + pxf(2.0f)), D2D1::Point2F(cx + pxf(3.4f), cy - pxf(1.6f)), br.Get(),
                         sw, st.Get());
-    } else if (id == TsOpenConsole) {
+    } else if (id == EtSettingsBtn) {
         COLORREF fill = pressed ? (darkMode ? RGB(48, 64, 92) : RGB(220, 232, 255))
                         : hot   ? (darkMode ? RGB(44, 58, 82) : RGB(228, 238, 255))
                                 : tint;
         COLORREF edge = hot ? accent : (darkMode ? RGB(64, 88, 128) : RGB(196, 218, 252));
         fillRoundRect(0.0f, 0.0f, float(bw), float(bh), pxf(9.0f), fill, edge, 1.0f, 1.0f);
-        auto name = controls[TsOpenConsole].text;
+        auto name = controls[EtSettingsBtn].text;
         float tw = measureTextWidth(name, fmtSemiBold.Get());
         float gap = pxf(6.0f), arrowW = pxf(10.0f);
         float totalW = tw + gap + arrowW;
@@ -88,8 +94,8 @@ static void drawControl(int id) {
         COLORREF fg = hot ? theme.accentHover : accent;
         drawText(name, fmtSemiBold.Get(), startX, 0.0f, tw + pxf(2.0f), float(bh), fg);
         drawArrowUpRight(startX + tw + gap + arrowW * 0.5f, float(bh) * 0.5f, fg);
-    } else if (id == TsCopyAiBtn || id == DirCopyAiBtn) {
-        const bool isCopied = (id == TsCopyAiBtn) ? tsAiCopied : dirAiCopied;
+    } else if (id == EtCopyAiBtn || id == DirCopyAiBtn) {
+        const bool isCopied = (id == EtCopyAiBtn) ? etAiCopied : dirAiCopied;
         COLORREF fill = isCopied ? goodPill
                         : pressed ? tint
                         : hot     ? btnHover
@@ -120,7 +126,7 @@ static void drawControl(int id) {
         float pillW = std::min(float(bw), tw + pxf(34.0f));
         float pillL = 0.0f;
         float pillT = pxf(1.0f), pillH = float(bh) - pxf(2.0f);
-        bool ok = (!model.url.empty() || model.directEnabled) && model.displays > 0;
+        bool ok = (model.easyTierRunning || model.directEnabled) && model.displays > 0;
         COLORREF dotCol = ok ? good : muted;
         COLORREF pillBg = highContrast ? bg : ok ? goodPill : tint;
         COLORREF pillFg = highContrast ? ink : ok ? goodText : muted;
@@ -198,7 +204,7 @@ static void drawControl(int id) {
         const bool isOffline = !peer.available;
         const bool isControlling = !isOffline && !stalePeers && peerIsControlling(peer);
         const bool isViewing = !isOffline && !stalePeers && peer.viewing && !isControlling;
-        const bool isCopied = !copiedPeerDns.empty() && copiedPeerDns == peer.dns;
+        const bool isCopied = !copiedPeerKey.empty() && copiedPeerKey == peer.ipv4;
         const std::wstring fbKey = peerFeedbackKey(peer);
         const auto fbIt = peerWakeFeedback.find(fbKey);
         const bool hasWakeFeedback = isOffline && fbIt != peerWakeFeedback.end() && GetTickCount64() < fbIt->second.expiresAt;
@@ -303,7 +309,7 @@ static void drawControl(int id) {
         }
 
         if (hasAction) {
-            const bool isConnecting = isOffline ? (wakingPeers.count(fbKey) != 0) : isPeerConnecting(peers[index].dns);
+            const bool isConnecting = isOffline ? (wakingPeers.count(fbKey) != 0) : isPeerConnecting(peers[index].ipv4);
             const bool secondaryBtn = isViewing || isOffline;
             COLORREF btnFg = secondaryBtn ? ink : accentText;
             if (secondaryBtn) {
@@ -453,7 +459,7 @@ static void drawControl(int id) {
             }
         } else {
             auto name = controls[id].text;
-            bool copied = (id == Copy && tsCopied) || (id == DirCopyBtn && directCopied);
+            bool copied = (id == Copy && etCopied) || (id == DirCopyBtn && directCopied);
             COLORREF fg = !enabled ? muted : primary ? accentText : ink;
             if (primary && enabled) {
                 ensureShadows();
@@ -537,7 +543,7 @@ void paint() {
                             px(14), std::max(4, px(7)), pxf(2.0f));
         fillRoundRect(pxf(20.0f), pxf(cardTopF), pxf(float(width - 40)), pxf(cardH), pxf(14.0f), card, line,
                       borderAlpha);
-        if (shareTab == ShareTab::Tailscale) {
+        if (shareTab == ShareTab::EasyTier) {
             drawLaptopTile(pxf(36.0f), pxf(cardTopF + 15.0f), pxf(40.0f), pxf(40.0f), pxf(10.0f), false,
                            model.deviceType == "desktop");
         } else if (model.directEnabled && cardH >= 120.0f) {
@@ -557,9 +563,9 @@ void paint() {
         rt->SetTransform(D2D1::Matrix3x2F::Identity());
         rt->PushAxisAlignedClip(D2D1::RectF(0, float(px(82)-scrollY), float(client.right),
                                             pxf(82 + cardH)-scrollY), D2D1_ANTIALIAS_MODE_ALIASED);
-        for (int id : {HostLabel, HintLabel, Copy, QR, TsOpenConsole, TsCopyAiBtn, DirectTitle, DirToggle,
-                       DirectSubtitle, DirCopyAiBtn, DirPortPill, DirAddrCombo, NoInterface, DirCopyBtn, DirResetBtn,
-                       DirQrBtn})
+        for (int id : {HostLabel, HintLabel, Copy, QR, EtSettingsBtn, EtCopyAiBtn, EtToggle, EtIpv4Pill,
+                       DirectTitle, DirToggle, DirectSubtitle, DirCopyAiBtn, DirPortPill, DirAddrCombo, NoInterface,
+                       DirCopyBtn, DirResetBtn, DirQrBtn})
             drawControl(id);
         rt->PopAxisAlignedClip();
         drawControl(PeersTitle);
@@ -601,7 +607,7 @@ void paint() {
 
         fillRoundRect(pxf(float((width - 178) / 2 + 2) + 88 * tabAnim), pxf(13), pxf(86), pxf(22), pxf(6),
                       segSelected, line, highContrast ? 1.f : darkMode ? .85f : .45f);
-        for (int id : {StatusLabel, TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, FooterVersion, RemoteUnlock, Login})
+        for (int id : {StatusLabel, TabEasyTier, TabDirect, WinMinBtn, WinCloseBtn, FooterVersion, RemoteUnlock, Login})
             drawControl(id);
         if (rt->EndDraw() == D2DERR_RECREATE_TARGET) {
             discardPanelTarget();

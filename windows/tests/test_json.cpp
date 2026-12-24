@@ -21,86 +21,76 @@ static int g_checks = 0;
         }                                                                                \
     } while (0)
 
-static void testTailscaleStatusRoundTrip() {
-    const std::string raw = R"({
-  "Version": "1.78.1",
-  "TUN": true,
-  "BackendState": "Running",
-  "CertDomains": ["workstation.tail1234.ts.net"],
-  "Self": {
-    "ID": "n12345",
-    "HostName": "DEV-WIN11",
-    "DNSName": "workstation.tail1234.ts.net.",
-    "OS": "windows",
-    "TailscaleIPs": ["100.64.0.10", "fd7a:115c:a1e0::10"],
-    "Online": true,
-    "ExitNodeOption": false,
-    "Relay": "hkg",
-    "Capabilities": ["https://tailscale.com/cap/file-sharing"]
-  },
-  "Peer": {
-    "nodekey:aaaa": {
-      "HostName": "macbook-pro",
-      "DNSName": "macbook-pro.tail1234.ts.net.",
-      "OS": "macOS",
-      "TailscaleIPs": ["100.64.0.11"],
-      "Online": true,
-      "RxBytes": 123456789012,
-      "TxBytes": 9876543210,
-      "Active": true,
-      "Expired": null
-    },
-    "nodekey:bbbb": {
-      "HostName": "iphone",
-      "DNSName": "iphone.tail1234.ts.net.",
-      "OS": "iOS",
-      "TailscaleIPs": ["100.64.0.12"],
-      "Online": false,
-      "RxBytes": 0,
-      "TxBytes": 0
-    }
-  }
-})";
+static void testEasyTierCliJsonRoundTrip() {
+    // Shapes parsed by EasyTier.cpp: `easytier-cli -o json peer` (array) and
+    // `node -o json` (NodeInfo object), plus an id-keyed instance map.
+    const std::string peerRows = R"JSON([
+  {"cidr":"10.126.126.9/32","ipv4":"10.126.126.9","hostname":"studio-mac","cost":"p2p",
+   "lat_ms":"8.42","loss_rate":"0.0%","rx_bytes":123456789012,"tx_bytes":9876543210,
+   "tunnel_proto":"udp","nat_type":"PortRestricted","id":"17774201","version":"v2.6.4"},
+  {"cidr":"10.126.126.11/32","ipv4":"10.126.126.11","hostname":"kitchen-pc","cost":"relay(2)",
+   "lat_ms":"42.00","loss_rate":"1.5%","rx_bytes":0,"tx_bytes":0,
+   "tunnel_proto":"kcp","nat_type":"Symmetric","id":25594710,"version":"v2.6.4"},
+  {"cidr":"","ipv4":"","hostname":"","cost":"p2p","lat_ms":"0","loss_rate":"0%",
+   "tunnel_proto":null,"nat_type":"Unknown","id":"1","version":"unknown"}
+])JSON";
 
-    auto doc = JsonDoc::parse(raw);
+    auto doc = JsonDoc::parse(peerRows);
     CHECK(static_cast<bool>(doc));
-    CHECK(doc.isObject());
-    CHECK(!doc.isArray());
+    CHECK(doc.isArray());
+    CHECK(!doc.isObject());
 
     auto root = doc.root();
-    CHECK(root.str("Version") == "1.78.1");
-    CHECK(root.boolean("TUN") == true);
-    CHECK(root["Self"].str("HostName") == "DEV-WIN11");
-    CHECK(root["Self"]["TailscaleIPs"].isArray());
-    CHECK(root["Self"]["TailscaleIPs"].size() == 2);
+    CHECK(root.size() == 3);
+    std::vector<JsonVal> rows;
+    root.forEachArray([&](JsonVal row) {
+        CHECK(row.isObject());
+        rows.push_back(row);
+    });
+    CHECK(rows.size() == 3);
+    CHECK(rows[0].str("ipv4") == "10.126.126.9");
+    CHECK(rows[0].str("hostname") == "studio-mac");
+    CHECK(rows[0].str("id") == "17774201");
+    CHECK(rows[0]["rx_bytes"].isInt());
+    CHECK(rows[0].i64("rx_bytes") == 123456789012LL);
+    CHECK(rows[0].i64("tx_bytes") == 9876543210LL);
+    // The peer id may also be rendered as a number.
+    CHECK(rows[1].str("cost") == "relay(2)");
+    CHECK(rows[1]["id"].isInt());
+    CHECK(rows[1].i64("id") == 25594710LL);
+    // Null members behave like missing ones for the defensive parser.
+    CHECK(rows[2]["tunnel_proto"].isNull());
+    CHECK(rows[2].str("tunnel_proto", "-") == "-");
+    CHECK(!rows[2].contains("NonExistent"));
+    CHECK(rows[2]["NonExistent"].isNull());
 
-    std::vector<std::string> ips;
-    root["Self"]["TailscaleIPs"].forEachArray([&](JsonVal v) {
+    // `node -o json` (NodeInfo): nested objects, string arrays and integers.
+    const std::string node = R"JSON({
+  "peer_id": 33879320,
+  "ipv4_addr": "10.126.126.5/24",
+  "proxy_cidrs": ["192.168.40.0/24", ""],
+  "hostname": "this-pc",
+  "inst_id": "c1b0a1f2-1111-2222-3333-444455556666",
+  "listeners": ["tcp://0.0.0.0:11010"],
+  "stun_info": { "udp_nat_type": "PortRestricted", "public_ip": ["203.0.113.9"], "latency_ms": 12 },
+  "version": "v2.6.4"
+})JSON";
+    auto nodeDoc = JsonDoc::parse(node);
+    CHECK(nodeDoc.isObject());
+    auto n = nodeDoc.root();
+    CHECK(n.i64("peer_id") == 33879320LL);
+    CHECK(n.str("ipv4_addr") == "10.126.126.5/24");
+    std::vector<std::string> cidrs;
+    n["proxy_cidrs"].forEachArray([&](JsonVal v) {
         CHECK(v.isString());
-        ips.push_back(v.str());
+        cidrs.push_back(v.str());
     });
-    CHECK(ips.size() == 2);
-    CHECK(ips[0] == "100.64.0.10");
-    CHECK(ips[1] == "fd7a:115c:a1e0::10");
-
-    CHECK(root["Peer"].isObject());
-    CHECK(root["Peer"].size() == 2);
-    int peerCount = 0;
-    root["Peer"].forEachObject([&](std::string_view k, JsonVal node) {
-        ++peerCount;
-        if (k == "nodekey:aaaa") {
-            CHECK(node.str("HostName") == "macbook-pro");
-            CHECK(node.i64("RxBytes") == 123456789012LL);
-            CHECK(node.contains("Expired"));
-            CHECK(node["Expired"].isNull());
-            CHECK(!node.contains("NonExistent"));
-            CHECK(node["NonExistent"].isNull());
-        } else {
-            CHECK(k == "nodekey:bbbb");
-            CHECK(node.boolean("Online") == false);
-        }
-    });
-    CHECK(peerCount == 2);
+    CHECK(cidrs.size() == 2);
+    CHECK(cidrs[0] == "192.168.40.0/24");
+    CHECK(n["stun_info"].isObject());
+    CHECK(n["stun_info"].str("udp_nat_type") == "PortRestricted");
+    CHECK(n["stun_info"].i32("latency_ms") == 12);
+    CHECK(n["stun_info"]["public_ip"].size() == 1);
 
     // Round-trip compact and pretty
     auto compact = doc.dump(false);
@@ -409,7 +399,7 @@ static void testInvalidUtf8Rejection() {
 }
 
 int main() {
-    testTailscaleStatusRoundTrip();
+    testEasyTierCliJsonRoundTrip();
     testLatestJsonUnicodeAndEscapes();
     testPrettyPrinting();
     testNumbers();

@@ -3,7 +3,7 @@ import ServiceManagement
 
 struct HubState: Equatable {
     enum AICopyTarget: Equatable {
-        case tailscale, direct, discovery
+        case easytier, direct, discovery
     }
 
     let languageCode: String
@@ -33,6 +33,7 @@ struct HubState: Equatable {
     let directError: String?
     let directCopied: Bool
     let shareTab: HubViewModel.ShareTab
+    let easyTier: HubViewModel.EasyTierState
     let aiCopiedTarget: AICopyTarget?
     let updaterState: AppUpdater.State
     let appVersion: String
@@ -58,7 +59,7 @@ struct HubState: Equatable {
 final class HubViewModel {
     private let host: HostController
     let updater: AppUpdater
-    private let onSyncTailnet: (@escaping @MainActor () -> Void) -> Void
+    private let onSyncOverlay: (@escaping @MainActor () -> Void) -> Void
     private let onOpenPeer: (DesktopPeer) -> Void
     private let onPeersUpdated: ([DesktopPeer]) -> Void
     private let readRecent: () -> [String: String]
@@ -128,6 +129,38 @@ final class HubViewModel {
         let isError: Bool
         var detail: String? = nil
     }
+
+    /// Everything the EasyTier card renders; editable fields mirror `EasyTierConfig`.
+    struct EasyTierState: Equatable {
+        var enabled = false
+        var running = false
+        var mode: EasyTierMode = .manual
+        var configServerURL = ""
+        var peers: [String] = []
+        var networkName = ""
+        var hasNetworkSecret = false
+        var virtualIPv4 = ""
+        var derivedVirtualIPv4 = ""
+        var subnet = EasyTierConfig.defaultSubnet
+        var hostname = ""
+        var mtuText = ""
+        var nodeHostname = ""
+        var addresses: [String] = []
+        var peerCount = 0
+        var problem: String?
+        var error: String?
+        var shareToken = ""
+
+        var shareURL: String? {
+            guard running, let ip = addresses.first(where: { !$0.contains(":") }), !shareToken.isEmpty else { return nil }
+            return DirectNetwork.shareURL(ip: ip, port: EasyTierAccess.remotePort, token: shareToken)
+        }
+
+        var qrURL: String? {
+            guard running, let ip = addresses.first(where: { !$0.contains(":") }), !shareToken.isEmpty else { return nil }
+            return DirectNetwork.qrURL(ip: ip, port: EasyTierAccess.remotePort, token: shareToken)
+        }
+    }
     var peerWakeFeedback: [String: WakeFeedback] = [:] {
         didSet { if peerWakeFeedback != oldValue { notifyChange() } }
     }
@@ -167,17 +200,20 @@ final class HubViewModel {
     var directCopied = false {
         didSet { if directCopied != oldValue { notifyChange() } }
     }
-    var shareTab: ShareTab = (UserDefaults.standard.string(forKey: "ShareTab") == "direct" ? .direct : .tailscale) {
+    var shareTab: ShareTab = HubViewModel.loadedShareTab() {
         didSet {
             #if !TAILREMOTE_RELEASE_APP || TAILREMOTE_UI_TEST
             if !UITestHarness.isEnabled(CommandLine.arguments) {
-                UserDefaults.standard.set(shareTab == .direct ? "direct" : "tailscale", forKey: "ShareTab")
+                HubViewModel.storeShareTab(shareTab)
             }
             #else
-            UserDefaults.standard.set(shareTab == .direct ? "direct" : "tailscale", forKey: "ShareTab")
+            HubViewModel.storeShareTab(shareTab)
             #endif
             if shareTab != oldValue { notifyChange() }
         }
+    }
+    var easyTierState = EasyTierState() {
+        didSet { if easyTierState != oldValue { notifyChange() } }
     }
 
     private var directInFlight = false
@@ -188,7 +224,37 @@ final class HubViewModel {
     private var aiCopyResetWork: DispatchWorkItem?
 
     enum ShareTab: Equatable {
-        case tailscale, direct
+        case easytier, direct
+    }
+
+    // MARK: - ShareTab persistence (legacy "tailscale" value migration)
+
+    static let shareTabKey = "ShareTab"
+    static let legacyShareTabRawValue = "tailscale"
+    static let migratedShareTabKey = "ShareTabMigratedFromLegacy"
+
+    /// Maps the stored raw value to a tab. The pre-EasyTier builds stored `tailscale`, which maps to
+    /// the EasyTier tab once; the stored value is then rewritten to `easytier`.
+    static func shareTab(fromStoredValue value: String?) -> ShareTab {
+        switch value {
+        case "direct": return .direct
+        case "easytier", legacyShareTabRawValue, .none: return .easytier
+        default: return .easytier
+        }
+    }
+
+    static func loadedShareTab(defaults: UserDefaults = .standard) -> ShareTab {
+        let stored = defaults.string(forKey: shareTabKey)
+        let tab = shareTab(fromStoredValue: stored)
+        if stored == legacyShareTabRawValue {
+            storeShareTab(tab, defaults: defaults)
+            defaults.set(true, forKey: migratedShareTabKey)
+        }
+        return tab
+    }
+
+    static func storeShareTab(_ tab: ShareTab, defaults: UserDefaults = .standard) {
+        defaults.set(tab == .direct ? "direct" : "easytier", forKey: shareTabKey)
     }
 
     var directShareURL: String? {
@@ -210,14 +276,14 @@ final class HubViewModel {
     init(
         host: HostController,
         updater: AppUpdater? = nil,
-        onSyncTailnet: @escaping (@escaping @MainActor () -> Void) -> Void,
+        onSyncOverlay: @escaping (@escaping @MainActor () -> Void) -> Void,
         onOpenPeer: @escaping (DesktopPeer) -> Void,
         onPeersUpdated: @escaping ([DesktopPeer]) -> Void,
         readRecent: @escaping () -> [String: String]
     ) {
         self.host = host
         self.updater = updater ?? .shared
-        self.onSyncTailnet = onSyncTailnet
+        self.onSyncOverlay = onSyncOverlay
         self.onOpenPeer = onOpenPeer
         self.onPeersUpdated = onPeersUpdated
         self.readRecent = readRecent
@@ -264,6 +330,7 @@ final class HubViewModel {
             directError: directError,
             directCopied: directCopied,
             shareTab: shareTab,
+            easyTier: easyTierState,
             aiCopiedTarget: aiCopiedTarget,
             updaterState: updater.state,
             appVersion: updater.currentVersion
@@ -315,7 +382,88 @@ final class HubViewModel {
             if !ifaces.contains(where: { $0.address == selectedDirectAddress }) {
                 selectedDirectAddress = ifaces.first?.address ?? ""
             }
+            easyTierState = makeEasyTierState()
         }
+    }
+
+    private func makeEasyTierState() -> HubViewModel.EasyTierState {
+        var state = EasyTierState()
+        let config = host.easyTierConfig
+        state.enabled = config.enabled
+        state.running = host.access != nil
+        state.mode = config.mode
+        state.configServerURL = config.configServerURL
+        state.peers = config.peers
+        state.networkName = config.networkName
+        state.hasNetworkSecret = !config.networkSecret.isEmpty
+        state.virtualIPv4 = config.virtualIPv4
+        state.derivedVirtualIPv4 = EasyTierConfig.derivedVirtualIPv4(
+            subnet: config.subnet,
+            machineID: EasyTierConfig.machineID,
+            takenIPv4: Set((host.access?.peers ?? []).compactMap(\.ipv4)),
+            override: config.virtualIPv4
+        ) ?? ""
+        state.subnet = config.subnet
+        state.hostname = config.hostname
+        state.mtuText = config.mtu.map(String.init) ?? ""
+        state.addresses = host.access?.addresses ?? []
+        state.nodeHostname = host.access?.hostname ?? ""
+        state.peerCount = host.access?.peers.count ?? 0
+        state.problem = host.access?.problem
+        state.error = host.easyTierError ?? host.networkError
+        state.shareToken = host.directConfig.token
+        return state
+    }
+
+    /// Applies an EasyTier settings edit through the host (validate, persist, tell the daemon).
+    func updateEasyTier(_ mutate: (inout EasyTierConfig) -> Void, restart: Bool = true, completion: (@MainActor (String?) -> Void)? = nil) {
+        host.updateEasyTier(mutate, restart: restart) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success:
+                completion?(nil)
+            case .failure(let error):
+                completion?(error.localizedDescription)
+            }
+            self.refreshLocal()
+        }
+    }
+
+    /// The EasyTier service switch is the only control: it commits the config-server address shown
+    /// in the settings field (manual mode is gone - the server pushes name/secret/nodes/address) and
+    /// starts or stops the node.
+    func setEasyTierConfig(enabled: Bool, configServerURL: String) {
+        easyTierState.enabled = enabled
+        updateEasyTier { config in
+            config.mode = .configServer
+            config.configServerURL = configServerURL
+            config.enabled = enabled
+        }
+    }
+
+    /// Saves an address edit made while the service is off, without changing the running state.
+    /// `restart: false` matters: a plain save must not kick off an applyEasyTierConfig that could
+    /// land after (and revert) the toggle the operator presses immediately afterwards.
+    func commitEasyTierAddress(_ configServerURL: String) {
+        let enabled = easyTierState.enabled
+        updateEasyTier({ config in
+            config.mode = .configServer
+            config.configServerURL = configServerURL
+            config.enabled = enabled
+        }, restart: false)
+    }
+
+    func copyEasyTierURL() {
+        guard let url = easyTierState.shareURL else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(url, forType: .string)
+        copied = true
+        copyResetWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.copied = false
+        }
+        copyResetWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: work)
     }
 
     private var viewingEpoch: UInt64 = 0
@@ -327,7 +475,7 @@ final class HubViewModel {
         background: Bool = false,
         completion: (@MainActor () -> Void)? = nil
     ) {
-        if background && host.access == nil && directEnabled {
+        if background, host.access == nil, directEnabled, !easyTierState.enabled {
             completion?()
             return
         }
@@ -408,7 +556,7 @@ final class HubViewModel {
         if skipSync {
             afterSync()
         } else {
-            onSyncTailnet {
+            onSyncOverlay {
                 afterSync()
             }
         }
@@ -521,18 +669,18 @@ final class HubViewModel {
 
     func copyTroubleshootingForAI(_ target: HubState.AICopyTarget) {
         switch target {
-        case .tailscale:
-            guard let err = networkError else { return }
-            let status = "tailscaleURL=\(remoteURL ?? "none"), directEnabled=\(directEnabled), directPort=\(directPort)"
-            AITroubleshoot.copyPrompt(context: "Tailscale host setup", error: err, status: status)
+        case .easytier:
+            guard let err = networkError ?? easyTierState.error else { return }
+            let status = "easyTierURL=\(remoteURL ?? "none"), easyTierEnabled=\(easyTierState.enabled), peerCount=\(easyTierState.peerCount), directEnabled=\(directEnabled), directPort=\(directPort)"
+            AITroubleshoot.copyPrompt(context: "EasyTier host setup", error: err, status: status)
         case .direct:
             guard let err = directError else { return }
             let status = "enabled=\(directEnabled), port=\(directPort), interfaces=\(directInterfaces.count)"
             AITroubleshoot.copyPrompt(context: "Direct Network (port \(directPort))", error: err, status: status)
         case .discovery:
             guard let err = discoveryError else { return }
-            let status = "tailscaleURL=\(remoteURL ?? "none"), directEnabled=\(directEnabled)"
-            AITroubleshoot.copyPrompt(context: "Tailscale peer discovery", error: err, status: status)
+            let status = "easyTierURL=\(remoteURL ?? "none"), directEnabled=\(directEnabled)"
+            AITroubleshoot.copyPrompt(context: "EasyTier peer discovery", error: err, status: status)
         }
         aiCopiedTarget = target
         aiCopyResetWork?.cancel()

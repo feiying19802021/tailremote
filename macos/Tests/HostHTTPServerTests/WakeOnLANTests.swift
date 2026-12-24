@@ -80,7 +80,7 @@ final class WakeOnLANTests: XCTestCase {
             name: "Mac Studio",
             available: true,
             deviceType: "desktop",
-            url: URL(string: "https://mac-studio.tailnet.ts.net:7443"),
+            url: URL(string: "http://10.126.126.30:7443"),
             lan: [lan]
         )
         WakeOnLAN.cacheOnlinePeers([peer], to: url)
@@ -91,7 +91,9 @@ final class WakeOnLANTests: XCTestCase {
         XCTAssertEqual(loaded["node-studio"]?.subnet, "192.168.50.0/24")
 
         XCTAssertEqual(WakeOnLAN.findCachedPeer(matching: "Mac Studio", from: url)?.id, "node-studio")
-        XCTAssertEqual(WakeOnLAN.findCachedPeer(matching: "mac-studio", from: url)?.id, "node-studio")
+        // EasyTier has no MagicDNS names (that is a deferral), so a peer is found by the name the
+        // host reports or by its overlay address - not by a `mac-studio.<tailnet>` short label.
+        XCTAssertEqual(WakeOnLAN.findCachedPeer(matching: "10.126.126.30", from: url)?.id, "node-studio")
         XCTAssertEqual(WakeOnLAN.findCachedPeer(matching: "10:20:30:40:50:60", from: url)?.id, "node-studio")
         XCTAssertNil(WakeOnLAN.findCachedPeer(matching: "nonexistent", from: url))
     }
@@ -103,7 +105,7 @@ final class WakeOnLANTests: XCTestCase {
             id: "node-mini",
             name: "Mac mini",
             available: true,
-            url: URL(string: "https://mac-mini.tailnet.ts.net:7443"),
+            url: URL(string: "http://10.126.126.31:7443"),
             lan: [LANInterface(name: "en0", mac: "CC:11:22:33:44:55", ip: "192.168.1.20", broadcast: "192.168.1.255", subnet: "192.168.1.0/24")]
         )
 
@@ -125,7 +127,7 @@ final class WakeOnLANTests: XCTestCase {
         XCTAssertEqual(sentLocal?.1, "192.168.1.255")
         XCTAssertFalse(relayed)
 
-        // 2. Different subnet -> relays over Tailscale HTTPS to online peer on target LAN
+        // 2. Different subnet -> relays over HTTP to the online overlay peer on the target LAN
         sentLocal = nil
         var relayTargetURL: URL?
         let relayRes = try WakeOnLAN.wake(
@@ -144,7 +146,7 @@ final class WakeOnLANTests: XCTestCase {
             }
         )
         XCTAssertNil(sentLocal)
-        XCTAssertEqual(relayTargetURL?.absoluteString, "https://mac-mini.tailnet.ts.net:7443")
+        XCTAssertEqual(relayTargetURL?.absoluteString, "http://10.126.126.31:7443")
         XCTAssertEqual(relayRes, WakeResult(mac: "12:34:56:78:9A:BC", via: "Mac mini", relayed: true))
 
         // 3. Different subnet with no relay peer -> throws 409
@@ -215,11 +217,38 @@ final class WakeOnLANTests: XCTestCase {
             local: false,
             direct: false,
             directToken: nil,
-            clientIP: "100.64.0.2",
-            hostHeader: "host.ts.net:7443"
+            clientIP: "10.126.126.31",
+            hostHeader: "10.126.126.21:7443"
         )
         let publicIPResp = await host.handle(publicIPReq)
-        XCTAssertEqual(publicIPResp.status, 400)
+        // `/api/wake` is answered on the loopback management listener only: a request from any
+        // network listener (LAN Direct or the mesh) is refused before the body is parsed, because
+        // the cross-host relay it used to feed is gone with the EasyTier transport.
+        XCTAssertEqual(publicIPResp.status, 403)
+        let publicIPFields = try? JSONSerialization.jsonObject(with: publicIPResp.body) as? [String: Any]
+        XCTAssertEqual(publicIPFields?["code"] as? String, "wake-relay-unavailable",
+                       String(data: publicIPResp.body, encoding: .utf8) ?? "<non-utf8 body>")
+
+        /*
+         * EasyTier transport parity with the Windows host: an authenticated overlay viewer never
+         * gets a cross-host wake relay - it gets the explicit refusal with the stable code, rather
+         * than a passcode 401 from the far side of a hop that is no longer credentialed.
+         */
+        let overlayReq = HostRequest(
+            method: "POST",
+            path: "/api/wake",
+            body: Data("{\"mac\":\"AA:BB:CC:DD:EE:01\"}".utf8),
+            local: false,
+            direct: false,
+            directToken: "tok",
+            clientIP: "10.126.126.31",
+            hostHeader: "10.126.126.21:7443",
+            overlay: true
+        )
+        let overlayResp = await host.handle(overlayReq)
+        XCTAssertEqual(overlayResp.status, 403)
+        let overlayFields = try? JSONSerialization.jsonObject(with: overlayResp.body) as? [String: Any]
+        XCTAssertEqual(overlayFields?["code"] as? String, "wake-relay-unavailable")
     }
 
     func testAllowedLocalBroadcastRejectsUnicastAndForeignBroadcasts() {
@@ -239,7 +268,7 @@ final class WakeOnLANTests: XCTestCase {
         let cached = CachedPeerWOL(
             id: "node-multi",
             name: "Workstation",
-            dns: "workstation.tailnet.ts.net",
+            dns: "workstation.et.net",
             deviceType: "desktop",
             mac: primaryIface.mac,
             ip: primaryIface.ip,

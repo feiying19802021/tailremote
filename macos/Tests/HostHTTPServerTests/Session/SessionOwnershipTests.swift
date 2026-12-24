@@ -121,7 +121,7 @@ final class SessionOwnershipTests: XCTestCase {
         let crossTransportStats = await host.handle(HostRequest(
             method: "GET", path: "/api/sessions/\(sessionID)/stats", body: Data(),
             local: false, direct: false, directToken: nil,
-            clientIP: peerA, hostHeader: "mac.ts.net:7443"
+            clientIP: peerA, hostHeader: "10.126.126.21:7443"
         ))
         XCTAssertEqual(crossTransportStats.status, 403)
 

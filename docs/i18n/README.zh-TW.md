@@ -6,7 +6,7 @@
 
 # TailRemote
 
-**最快的遠端桌面。0.5 MB 原生主機（macOS · Windows · Omarchy），透過 Tailscale 與區域網路連線。**
+**最快的遠端桌面。0.5 MB 原生主機（macOS · Windows · Omarchy），內建 EasyTier 網狀網路，亦支援區域網路直連。**
 
 **[iPad、Android 與 Steam 原生用戶端 · 報名 TestFlight →](https://tailremote.com/zh-tw/apps)**
 
@@ -59,10 +59,10 @@
 | **Omarchy** | Arch Linux · Hyprland (x86_64) | [Arch `.pkg.tar.zst`](https://github.com/LewisOrton/tailremote/releases/latest) (272 KB) · `pacman -U tailremote-*.pkg.tar.zst` |
 
 1. **安裝主機端** - macOS 將 **TailRemote.app** 拖入 `/Applications` 並授予**螢幕錄製**與**輔助使用**權限；Windows 執行單檔安裝程式（詳見 [windows/README.md](../../windows/README.md)）；Omarchy（Arch Linux · Hyprland）使用 `sudo pacman -U tailremote-*.pkg.tar.zst` 安裝 `.pkg.tar.zst` 套件，並執行 `systemctl --user enable --now tailremote-host.service` 啟用使用者服務。
-2. **啟用 HTTPS Certificates** - 在 [Tailscale 管理主控台](https://login.tailscale.com/admin/dns) 啟用 HTTPS 憑證；或切換為**區域網路 / VPN** 模式，相容本機區網、Headscale、NetBird、ZeroTier 或自建 WireGuard。
-3. **開啟即連** - 在任意瀏覽器開啟 `https://<你的主機名稱>.ts.net:7443`，或掃描 TailRemote 視窗中的 QR Code；無需安裝 TailRemote 檢視端（Tailscale 模式需裝置已加入 tailnet，區域網路 / VPN 模式可直接開啟）。
+2. **選擇組網方式** - TailRemote 在 macOS / Windows 上**內建 EasyTier 節點程式**（版本與 SHA-256 釘選在 `shared/easytier/version.json`），你只需選擇配置方式：**手動**（網路名稱 + 網路密鑰 + 節點位址）或**配置伺服器**（自建 `easytier-web`，由其統一推送所有網路參數）；Omarchy / Arch 主機目前仍走 Tailscale（需啟用 HTTPS Certificates）。同一 Wi-Fi 下亦可直接使用**區域網路 / Direct** 模式，並相容 Headscale、NetBird、ZeroTier 或自建 WireGuard。
+3. **開啟即連** - 在瀏覽器開啟 `http://<虛擬 IPv4>:7443/t/<令牌>`（EasyTier）或 `https://<主機名稱>.ts.net:7443`（Omarchy 主機），或掃描 TailRemote 視窗中的 QR Code；無需安裝 TailRemote 檢視端，但**檢視裝置必須已加入同一個 EasyTier 網路**（EasyTier GUI/CLI，或另一台 TailRemote 主機）；區域網路 / VPN 模式可直接開啟。完整說明：[docs/EASYTIER.md](../EASYTIER.md)。
 
-> **嚴格的 Tailscale 權限 / 防火牆：** 網頁介面使用 `tcp:7443`，WebRTC 媒體使用暫時點對點 UDP（`udp:*`）。請同時允許檢視端連往主機端的這兩條通道，避免 ICE 停在 `checking`。
+> **防火牆 / EasyTier ACL：** 網頁介面使用 `tcp:7443`，WebRTC 媒體使用暫時點對點 UDP（`udp:*`）。請同時允許檢視端連往主機端的這兩條通道，避免 ICE 停在 `checking`。
 
 <br />
 
@@ -72,12 +72,12 @@
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **瀏覽器直連（免裝用戶端）** | **支援（任意瀏覽器）** | 網頁版（需帳號 / 雲端） | 網頁版（Pro / 預覽） | 不支援 | 不支援 |
 | **主機端安裝檔大小** | **0.54 MB** macOS / **0.52 MB** Win / **272 KB** Omarchy | ~100-200 MB+ | ~20-40 MB | ~25-70 MB | ~40-100+ MB |
-| **無廠商中繼、無付費牆** | **支援**（AGPL-3.0，Tailscale / 區網） | 不支援（彈出視窗 / 付費） | 自建或公共中繼 | 需帳號 / Warp 付費 | **支援**（區網 / VPN） |
+| **無廠商中繼、無付費牆** | **支援**（AGPL-3.0，內建 EasyTier 網狀網路 / 區網） | 不支援（彈出視窗 / 付費） | 自建或公共中繼 | 需帳號 / Warp 付費 | **支援**（區網 / VPN） |
 | **最高 120fps 硬體 HEVC** | **支援** | 不支援（一般文書影格率） | 部分支援 | **支援** | **支援** |
 | **虛擬顯示器 + 自動符合解析度** | **支援**（原生 / 一鍵 VDD） | 受限 / 付費 | 需手動設定 | 付費（Warp） | 需手動設定 |
 | **遠端解鎖（鎖定畫面 / UAC）** | **支援**（原生常駐服務） | **支援** | **支援** | 受限 | **支援** |
 | **Agent 友善 CLI + `SKILL.md`** | **支援** | 不支援 | 不支援 | 不支援 | 不支援 |
-| **零門檻協助非技術用戶** | 不支援（需 Tailscale 或區網/VPN） | **支援** | **支援** | 需帳號 | 不支援（區網 / VPN） |
+| **零門檻協助非技術用戶** | 不支援（需加入網狀網路或區網/VPN） | **支援** | **支援** | 需帳號 | 不支援（區網 / VPN） |
 | **Linux 主機端** | **支援**（Omarchy · Arch / Hyprland） | **支援** | **支援** | 僅用戶端 | **支援** |
 | **HDR / 4:4:4 / 手把串流** | 不支援（專注 4:2:0 SDR 桌面） | 不支援 | 不支援 | **支援**（4:4:4 付費） | **支援** |
 
@@ -89,7 +89,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/arch-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="../assets/arch-light.svg" />
-  <img src="../assets/arch-dark.svg" width="900" alt="TailRemote 零中繼 P2P 架構：任意瀏覽器透過 Tailscale WireGuard 或區域網路以 WebRTC DTLS/SRTP 直連 macOS、Windows 或 Omarchy 主機端，無須雲端中繼伺服器" />
+  <img src="../assets/arch-dark.svg" width="900" alt="TailRemote 零中繼 P2P 架構：任意瀏覽器透過內建 EasyTier 網狀網路或區域網路以 WebRTC DTLS/SRTP 直連 macOS、Windows 或 Omarchy 主機端，無須雲端中繼伺服器" />
 </picture>
 <br /><br />
 <picture>
@@ -115,7 +115,7 @@ macOS、Windows 與 Omarchy 均內建純文字輸出的 `tailremote` CLI，方�
 ```sh
 tailremote start                                           # 背景啟動主機端並輸出網址 (Omarchy: tailremote up)
 tailremote status                                          # 查詢網址、顯示器、權限、連線與線上節點
-tailremote wake <peer|mac>                                 # 透過區域網路或 Tailnet 中繼喚醒休眠節點 (macOS / Windows)
+tailremote wake <peer|mac>                                 # 在同一區域網路內喚醒休眠節點 (macOS / Windows)
 tailremote display add --width 1920 --height 1080 --hidpi  # 建立 2x HiDPI 虛擬顯示器 (macOS)
 tailremote stop                                            # 停止主機端 (Omarchy: systemctl --user stop tailremote-host.service)
 ```

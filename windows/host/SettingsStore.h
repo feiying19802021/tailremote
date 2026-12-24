@@ -24,6 +24,13 @@ bool isValidLocalKey(std::string_view key);
 std::wstring defaultLocalKeyPath();
 bool writeLocalKey(std::string_view key, const std::wstring& pathOverride = {}, std::string* err = nullptr);
 std::string readLocalKey(const std::wstring& pathOverride = {});
+
+// Private machine-local sidecar beside settings.json (same directory + ACL policy as local.key).
+// Used for the ACL-protected EasyTier secrets sidecar; bytes are stored opaque here.
+std::wstring protectedFilePath(const std::wstring& fileName);
+bool writeProtectedFile(const std::wstring& fileName, std::string_view bytes, std::string* err = nullptr);
+std::string readProtectedFile(const std::wstring& fileName);
+bool eraseProtectedFile(const std::wstring& fileName);
 void removeLocalKey(std::string_view expectedKey = {}, const std::wstring& pathOverride = {});
 bool refreshLocalKeyAcl(const std::wstring& pathOverride = {}, bool onlyIfUserChanged = false);
 bool verifyLocalKeyAcl(const std::wstring& path, bool checkRead = true);

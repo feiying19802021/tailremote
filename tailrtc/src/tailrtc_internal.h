@@ -424,6 +424,14 @@ int tailrtc_sctp_is_established(const tailrtc_sctp_t *sctp);
 int tailrtc_sctp_is_dc_open(const tailrtc_sctp_t *sctp);
 
 /* ---- Session internal state & cross-module declarations ---- */
+
+/* One accepted overlay address range (IPv4 or IPv6, network order, masked). */
+typedef struct tailrtc_overlay_cidr_s {
+    int family; /* AF_INET or AF_INET6 */
+    int prefix_len;
+    uint8_t addr[16];
+} tailrtc_overlay_cidr_t;
+
 #define TAILRTC_STUN_TX_RING 128u
 #define TAILRTC_MAX_PENDING_PEERS 8u
 #define TAILRTC_HISTORY_SLOTS 2048u
@@ -466,7 +474,16 @@ struct tailrtc_s {
 #else
     int wake_pipe[2];
 #endif
-    _Atomic int tailscale_only;
+    _Atomic int overlay_only;
+    /*
+     * Overlay address allowlist, read on every ICE/DTLS/SRTP datagram. Updated
+     * from the API thread with two banks: the writer fills the inactive bank,
+     * publishes its count, then flips the active index, so readers never see a
+     * half-written entry.
+     */
+    _Atomic int overlay_bank;
+    _Atomic int overlay_count[2];
+    tailrtc_overlay_cidr_t overlay_cidrs[2][TAILRTC_OVERLAY_MAX_CIDRS];
 
     char local_ufrag[16];
     char local_pwd[32];
@@ -600,7 +617,8 @@ int tailrtc_hmac_sha256(const uint8_t *key, size_t key_len,
 void tailrtc_free_resources(tailrtc_t *rtc);
 
 /* Transport & I/O loop (tailrtc_transport.c) */
-int tailrtc_is_tailscale_sockaddr(const struct sockaddr_storage *ss);
+int tailrtc_addr_in_overlay(const tailrtc_t *rtc, const struct sockaddr_storage *ss);
+int tailrtc_overlay_cidr_parse(const char *text, tailrtc_overlay_cidr_t *out);
 int tailrtc_normalize_peer_addr(const tailrtc_t *rtc,
                                 const struct sockaddr_storage *in,
                                 struct sockaddr_storage *out,

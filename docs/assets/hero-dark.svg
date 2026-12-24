@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 340" width="900" height="340" role="img" aria-label="TailRemote: under-0.5 MB native macOS, Windows, and Omarchy (Arch Linux) remote desktop host streaming via P2P WebRTC to any browser">
   <title>TailRemote Overview</title>
-  <desc>Under-0.5 MB native macOS, Windows, and Omarchy (Arch Linux) remote desktop host streaming hardware HEVC up to 120fps via peer-to-peer WebRTC to any browser over Tailscale or LAN.</desc>
+  <desc>Under-0.5 MB native macOS, Windows, and Omarchy (Arch Linux) remote desktop host streaming hardware HEVC up to 120fps via peer-to-peer WebRTC to any browser over a built-in EasyTier mesh or LAN.</desc>
   <defs>
     <style>
       .sans { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
@@ -147,7 +147,7 @@
       <rect x="92" y="7.5" width="124" height="19" rx="5.5" fill="#ffffff" fill-opacity="0.06"/>
       <rect x="94" y="9.5" width="58" height="15" rx="4" fill="#ffffff" fill-opacity="0.14" stroke="#ffffff" stroke-opacity="0.08" stroke-width="0.5" filter="url(#tabElevD)"/>
       <circle cx="102.5" cy="17" r="2.0" fill="#22c55e"/>
-      <text x="108" y="20" class="sans" font-size="8.4" font-weight="600" fill="#f4f4f5">Tailscale</text>
+      <text x="108" y="20" class="sans" font-size="8.4" font-weight="600" fill="#f4f4f5">EasyTier</text>
       <circle cx="160.5" cy="17" r="2.0" fill="#22c55e" opacity="0.72"/>
       <text x="166" y="20" class="sans" font-size="8.4" font-weight="500" fill="#a1a1aa">LAN / VPN</text>
 

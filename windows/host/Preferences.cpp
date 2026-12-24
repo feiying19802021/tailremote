@@ -4,7 +4,7 @@
 #include "Json.h"
 #include "I18n.h"
 #include "SettingsStore.h"
-#include "Tailnet.h"
+#include "Preferences.h"
 #include "WinFs.h"
 
 namespace tv {

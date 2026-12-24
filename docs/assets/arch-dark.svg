@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 228" width="900" height="228" role="img" aria-label="TailRemote Zero-Relay P2P Architecture (Dark)">
   <title>TailRemote Zero-Relay P2P Architecture</title>
-  <desc>Diagram showing any browser connecting directly to a macOS, Windows, or Omarchy TailRemote host via WebRTC DTLS/SRTP over Tailscale WireGuard or LAN with no cloud relay server.</desc>
+  <desc>Diagram showing any browser connecting directly to a macOS, Windows, or Omarchy TailRemote host via WebRTC DTLS/SRTP over the built-in EasyTier mesh or LAN with no cloud relay server.</desc>
   <defs>
     <style>
       .sans { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Inter, sans-serif; }

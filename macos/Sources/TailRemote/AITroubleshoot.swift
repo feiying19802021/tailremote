@@ -72,12 +72,12 @@ enum AITroubleshoot {
         NSPasteboard.general.setString(prompt, forType: .string)
     }
 
-    /// Returns true for simple prerequisite prompts that have clear user actions
-    /// (install/login Tailscale, or enable HTTPS in Admin Console).
-    static func isSimpleTailscalePrerequisite(_ error: String) -> Bool {
-        error.contains("login.tailscale.com/admin/dns")
-            || error == "Connect Tailscale to continue."
-            || error == "Connect to Tailscale."
-            || error == TSAccess.AccessError.reconnecting.errorDescription
+    /// Returns true for simple prerequisite prompts that have one clear user action
+    /// (start the EasyTier node, or give the overlay a virtual address / a peer).
+    static func isSimpleOverlayPrerequisite(_ error: String) -> Bool {
+        EasyTierAccess.AccessError.diagnostics.contains(error)
+            || error == EasyTierAccess.AccessError.reconnecting.errorDescription
+            || error.contains("easytier-cli")
+            || error.contains(EasyTierConfig.installedBinaryDirectory)
     }
 }

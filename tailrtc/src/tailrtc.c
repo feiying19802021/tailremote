@@ -233,7 +233,10 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
     tailrtc_mutex_init(&rtc->stats_lock);
     tailrtc_slab_init(&rtc->tx_slab);
 
-    atomic_init(&rtc->tailscale_only, rtc->config.tailscale_only ? 1 : 0);
+    atomic_init(&rtc->overlay_only, rtc->config.overlay_only ? 1 : 0);
+    atomic_init(&rtc->overlay_bank, 0);
+    atomic_init(&rtc->overlay_count[0], 0);
+    atomic_init(&rtc->overlay_count[1], 0);
     atomic_init(&rtc->srtp, NULL);
     atomic_init(&rtc->peer_max_dc_msg_size, 65536u);
     atomic_init(&rtc->audio_head, 0);
@@ -433,14 +436,39 @@ void tailrtc_set_prefer_h265_main10(tailrtc_t *rtc, int enabled)
     rtc->prefer_h265_main10 = enabled ? 1 : 0;
 }
 
-void tailrtc_set_tailscale_only(tailrtc_t *rtc, int enabled)
+void tailrtc_set_overlay_only(tailrtc_t *rtc, int enabled)
 {
     if (!rtc) {
         return;
     }
     int v = enabled ? 1 : 0;
-    rtc->config.tailscale_only = v;
-    atomic_store_explicit(&rtc->tailscale_only, v, memory_order_release);
+    rtc->config.overlay_only = v;
+    atomic_store_explicit(&rtc->overlay_only, v, memory_order_release);
+}
+
+int tailrtc_set_overlay_cidrs(tailrtc_t *rtc, const char *const *cidrs, int count)
+{
+    if (!rtc || count < 0 || count > TAILRTC_OVERLAY_MAX_CIDRS ||
+        (count > 0 && !cidrs)) {
+        return -1;
+    }
+
+    /* Build into a scratch list first so an invalid entry leaves the live
+     * allowlist untouched. */
+    tailrtc_overlay_cidr_t parsed[TAILRTC_OVERLAY_MAX_CIDRS];
+    for (int i = 0; i < count; i++) {
+        if (tailrtc_overlay_cidr_parse(cidrs[i], &parsed[i]) != 0) {
+            return -1;
+        }
+    }
+
+    const int inactive = 1 - atomic_load_explicit(&rtc->overlay_bank, memory_order_acquire);
+    for (int i = 0; i < count; i++) {
+        rtc->overlay_cidrs[inactive][i] = parsed[i];
+    }
+    atomic_store_explicit(&rtc->overlay_count[inactive], count, memory_order_release);
+    atomic_store_explicit(&rtc->overlay_bank, inactive, memory_order_release);
+    return 0;
 }
 
 void tailrtc_set_bitrate_limits(tailrtc_t *rtc, uint32_t min_bps, uint32_t max_bps)
@@ -490,7 +518,7 @@ int tailrtc_handle_offer(tailrtc_t *rtc,
     rtc->local_is_dtls_server = (rtc->offer.remote_setup == TAILRTC_SETUP_PASSIVE) ? 0 : 1;
 #endif
 
-    int tailscale_only = atomic_load_explicit(&rtc->tailscale_only, memory_order_acquire);
+    int overlay_only = atomic_load_explicit(&rtc->overlay_only, memory_order_acquire);
     rtc->remote_candidate_count = 0;
     for (size_t i = 0; i < rtc->offer.candidate_count && rtc->remote_candidate_count < TAILRTC_MAX_CANDIDATES; i++) {
         struct sockaddr_storage raw;
@@ -510,7 +538,7 @@ int tailrtc_handle_offer(tailrtc_t *rtc,
         } else {
             continue;
         }
-        if (tailscale_only && !tailrtc_is_tailscale_sockaddr(&raw)) {
+        if (overlay_only && !tailrtc_addr_in_overlay(rtc, &raw)) {
             continue;
         }
         struct sockaddr_storage norm;

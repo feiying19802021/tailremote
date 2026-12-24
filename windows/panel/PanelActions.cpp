@@ -1,10 +1,9 @@
 #include "BrowserSelect.h"
 #include "PanelState.h"
 #include "WinFs.h"
-int gDbgPumpRuns = 0, gDbgSendAttempts = 0, gDbgStepDone = 0;
-
 
 namespace panel_ui {
+int gDbgPumpRuns = 0, gDbgSendAttempts = 0, gDbgStepDone = 0;
 namespace {
 std::wstring toLowerCopy(std::wstring_view s) {
     std::wstring out(s);

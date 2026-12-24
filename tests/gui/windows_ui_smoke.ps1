@@ -723,19 +723,333 @@ try {
         throw "Expected UIA root AutomationId 'TailRemotePanel', got '$rootAid'"
     }
 
-    $snap = $null
     try {
+        $script:uiaSnap = $null
         $snap = Wait-Until -Label 'UIA controls ready' -TimeoutMs 20000 -Condition {
-        $s = $uia.Snapshot($hwnd)
-        if ($s.ContainsKey('Login') -and $s['Login'].Enabled -and
-            $s.ContainsKey('Copy') -and $s['Copy'].Enabled -and
-            $s.ContainsKey('Peer:studio.example.test')) {
-            return $s
-        }
-        return $null
-    
+            $s = $uia.Snapshot($hwnd)
+            $script:uiaSnap = $s
+            if ($s.ContainsKey('Login') -and $s['Login'].Enabled -and
+                $s.ContainsKey('Copy') -and $s['Copy'].Enabled -and
+                $s.ContainsKey('Peer:studio.example.test')) {
+                return $s
+            }
+            return $null
         }
     } catch {
-        Write-Output ("[debug] UIA keys: " + (($uia.Snapshot($hwnd)).Keys -join ','))
+        Write-Output ("[debug] UIA keys: " + (($script:uiaSnap.Keys) -join ','))
         throw
     }
+
+    if ($snap['Login'].ToggleState -ne 0) {
+        throw "Expected initial Login ToggleState=0, got $($snap['Login'].ToggleState)"
+    }
+    if (-not $uia.Toggle($hwnd, 'Login')) { throw "UIA Toggle(Login) failed" }
+    Wait-Until -Label 'Login toggle ON' -TimeoutMs 8000 -Condition {
+        $s = $uia.Snapshot($hwnd)
+        return $server.LaunchAtLogin -and $s.ContainsKey('Login') -and $s['Login'].Enabled -and $s['Login'].ToggleState -eq 1
+    } | Out-Null
+
+    if (-not $uia.Toggle($hwnd, 'Login')) { throw "UIA Toggle(Login) OFF failed" }
+    Wait-Until -Label 'Login toggle OFF' -TimeoutMs 8000 -Condition {
+        $s = $uia.Snapshot($hwnd)
+        return (-not $server.LaunchAtLogin) -and $s.ContainsKey('Login') -and $s['Login'].Enabled -and $s['Login'].ToggleState -eq 0
+    } | Out-Null
+
+    if (-not $uia.Invoke($hwnd, 'TabDirect')) { throw "UIA Invoke(TabDirect) failed" }
+    Wait-Until -Label 'Direct tab active' -TimeoutMs 8000 -Condition {
+        $s = $uia.Snapshot($hwnd)
+        return $s.ContainsKey('DirToggle') -and (-not $s.ContainsKey('Copy'))
+    } | Out-Null
+
+    if (-not $uia.Toggle($hwnd, 'DirToggle')) { throw "UIA Toggle(DirToggle) failed" }
+    Wait-Until -Label 'Direct enabled controls visible' -TimeoutMs 8000 -Condition {
+        $s = $uia.Snapshot($hwnd)
+        return $server.DirectEnabled -and $s.ContainsKey('DirCopyBtn') -and $s.ContainsKey('DirResetBtn') -and $s.ContainsKey('DirPortPill')
+    } | Out-Null
+
+    if (-not $uia.Invoke($hwnd, 'TabEasyTier')) { throw "UIA Invoke(TabEasyTier) failed" }
+    Wait-Until -Label 'EasyTier tab active' -TimeoutMs 8000 -Condition {
+        $s = $uia.Snapshot($hwnd)
+        return $s.ContainsKey('Copy') -and $s.ContainsKey('EtToggle') -and (-not $s.ContainsKey('DirToggle'))
+    } | Out-Null
+
+    if (-not $uia.Toggle($hwnd, 'EtToggle')) { throw "UIA Toggle(EtToggle) failed" }
+    Wait-Until -Label 'EasyTier disabled hides the share link' -TimeoutMs 8000 -Condition {
+        $s = $uia.Snapshot($hwnd)
+        return (-not $server.EasyTierEnabled) -and (-not $s.ContainsKey('Copy'))
+    } | Out-Null
+
+    if (-not $uia.Toggle($hwnd, 'EtToggle')) { throw "UIA Toggle(EtToggle) back-on failed" }
+    Wait-Until -Label 'EasyTier enabled restores the share link' -TimeoutMs 8000 -Condition {
+        $s = $uia.Snapshot($hwnd)
+        return $server.EasyTierEnabled -and $s.ContainsKey('Copy') -and $s.ContainsKey('EtToggle')
+    } | Out-Null
+
+    [void][WinGuiHarness]::MoveWindow($hwnd, 80, 80, 520, 460, $true)
+    [void][WinGuiHarness]::MoveWindow($hwnd, 80, 80, 520, 360, $true)
+    if (-not [WinGuiHarness]::SendDpiChanged($hwnd, 144, 3000)) { throw "WM_DPICHANGED(144) failed" }
+    if (-not [WinGuiHarness]::SendDpiChanged($hwnd, 96, 3000)) { throw "WM_DPICHANGED(96) failed" }
+    if (-not [WinGuiHarness]::SendThemeChanged($hwnd, 3000)) { throw "WM_THEMECHANGED failed" }
+    if (-not [WinGuiHarness]::SendWheel($hwnd, -120, 3000)) { throw "WM_MOUSEWHEEL failed" }
+    [void][WinGuiHarness]::PostMessageW($hwnd, [WinGuiHarness]::WM_KEYDOWN, [IntPtr][WinGuiHarness]::VK_TAB, [IntPtr]::Zero)
+    if (-not [WinGuiHarness]::PingWindow($hwnd, 3000)) { throw "Window unresponsive after Win32 message checks" }
+
+    $dupPsi = [System.Diagnostics.ProcessStartInfo]::new($ExePath, '--panel')
+    $dupPsi.UseShellExecute = $false
+    $dupPsi.EnvironmentVariables['TAILREMOTE_PANEL_PORT'] = "$($server.Port)"
+    $dupProc = [System.Diagnostics.Process]::Start($dupPsi)
+    if (-not $dupProc) {
+        throw "Failed to launch duplicate TailRemote.exe --panel"
+    }
+    try {
+        if (-not $dupProc.WaitForExit(3000)) {
+            $dupProc.Kill()
+            $dupProc.WaitForExit(2000) | Out-Null
+            throw "Isolated single-instance handoff timed out"
+        }
+        if ($dupProc.ExitCode -ne 0) {
+            throw "Isolated single-instance handoff failed (exit=$($dupProc.ExitCode))"
+        }
+    } finally {
+        if (-not $dupProc.HasExited) {
+            try { $dupProc.Kill() } catch { }
+        }
+        $dupProc.Dispose()
+    }
+    if ($proc.HasExited -or -not [WinGuiHarness]::IsWindow($hwnd)) {
+        throw "Primary panel died after duplicate launch"
+    }
+
+    if (-not $uia.Invoke($hwnd, 'TabDirect')) { throw "UIA Invoke(TabDirect) for leak check failed" }
+    Wait-Until -Label 'DirPortPill ready for leak check' -TimeoutMs 4000 -Condition {
+        $s = $uia.Snapshot($hwnd)
+        return $s.ContainsKey('DirPortPill') -and $s['DirPortPill'].Enabled
+    } | Out-Null
+
+    $openClosePopover = {
+        param([int]$TargetPid, [IntPtr]$PanelHwnd)
+        [void]$uia.Invoke($PanelHwnd, 'DirPortPill')
+        $pop = Wait-Until -Label 'TailRemote.PortPopover open' -TimeoutMs 2500 -Condition {
+            $p = [WinGuiHarness]::FindWindowForPid($TargetPid, 'TailRemote.PortPopover')
+            if ($p -ne [IntPtr]::Zero -and [WinGuiHarness]::IsWindowVisible($p)) { return $p }
+            return $null
+        }
+        [void][WinGuiHarness]::PingWindow($pop, 2000)
+        [void][WinGuiHarness]::PostMessageW($pop, [WinGuiHarness]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+        Wait-Until -Label 'TailRemote.PortPopover close' -TimeoutMs 2500 -Condition {
+            return [WinGuiHarness]::FindWindowForPid($TargetPid, 'TailRemote.PortPopover') -eq [IntPtr]::Zero
+        } | Out-Null
+    }
+
+    for ($w = 0; $w -lt 2; $w++) {
+        & $openClosePopover $proc.Id $hwnd
+        [void][WinGuiHarness]::SendThemeChanged($hwnd, 2000)
+        [void][WinGuiHarness]::SendDpiChanged($hwnd, 120, 2000)
+        [void][WinGuiHarness]::SendDpiChanged($hwnd, 96, 2000)
+    }
+    [void][WinGuiHarness]::PingWindow($hwnd, 2000)
+
+    $gdiBefore = [WinGuiHarness]::GetGuiResources($proc.Handle, [WinGuiHarness]::GR_GDIOBJECTS)
+    $userBefore = [WinGuiHarness]::GetGuiResources($proc.Handle, [WinGuiHarness]::GR_USEROBJECTS)
+
+    for ($c = 0; $c -lt $LeakCycles; $c++) {
+        if ($proc.HasExited) { throw "Panel crashed during leak cycle $c" }
+        & $openClosePopover $proc.Id $hwnd
+        if (($c % 2) -eq 0) {
+            [void][WinGuiHarness]::SendThemeChanged($hwnd, 2000)
+        } else {
+            [void][WinGuiHarness]::SendDpiChanged($hwnd, 144, 2000)
+            [void][WinGuiHarness]::SendDpiChanged($hwnd, 96, 2000)
+        }
+    }
+    [void][WinGuiHarness]::PingWindow($hwnd, 2000)
+
+    $gdiAfter = [WinGuiHarness]::GetGuiResources($proc.Handle, [WinGuiHarness]::GR_GDIOBJECTS)
+    $userAfter = [WinGuiHarness]::GetGuiResources($proc.Handle, [WinGuiHarness]::GR_USEROBJECTS)
+    $gdiDelta = [int]$gdiAfter - [int]$gdiBefore
+    $userDelta = [int]$userAfter - [int]$userBefore
+    Write-Host ("[L1] Handle leak check ({0}x cycles): GDI {1} -> {2} (delta {3}), USER {4} -> {5} (delta {6})" -f `
+        $LeakCycles, $gdiBefore, $gdiAfter, $gdiDelta, $userBefore, $userAfter, $userDelta)
+    if ($gdiDelta -gt 2 -or $userDelta -gt 2) {
+        throw "GUI handle leak detected across $LeakCycles cycles: GDI delta=$gdiDelta, USER delta=$userDelta"
+    }
+
+    Close-IsolatedPanel -Session $activeSession -ViaUia -Uia $uia
+    $activeSession = $null
+
+    for ($r = 0; $r -lt 3; $r++) {
+        $activeSession = Start-IsolatedPanel -Port $server.Port
+        Wait-Until -Label "Reopen cycle $r UIA ready" -TimeoutMs 4000 -Condition {
+            return $uia.Snapshot($activeSession.Hwnd).ContainsKey('Login')
+        } | Out-Null
+        Close-IsolatedPanel -Session $activeSession
+        $activeSession = $null
+    }
+
+    Write-Host ("[L1] PASS ({0:F2}s)" -f $totalTimer.Elapsed.TotalSeconds)
+
+    Write-Host ("[L2] Starting deterministic UI fuzzer (Seed={0}, Actions={1})" -f $Seed, $FuzzActions)
+    $rngState = @{ V = [uint32]($Seed -band 0xFFFFFFFF) }
+    if ($rngState.V -eq 0) { $rngState.V = [uint32]2463534242 }
+    $nextRand = {
+        param([int]$MaxExclusive)
+        [uint32]$x = $rngState.V
+        $x = $x -bxor ($x -shl 13)
+        $x = $x -bxor ($x -shr 17)
+        $x = $x -bxor ($x -shl 5)
+        $rngState.V = $x
+        return [int]($x % [uint32]$MaxExclusive)
+    }
+
+    $activeSession = Start-IsolatedPanel -Port $server.Port
+    Wait-Until -Label 'L2 initial UIA ready' -TimeoutMs 4000 -Condition {
+        return $uia.Snapshot($activeSession.Hwnd).ContainsKey('Login')
+    } | Out-Null
+
+    $fuzzGdiStart = [WinGuiHarness]::GetGuiResources($activeSession.Proc.Handle, [WinGuiHarness]::GR_GDIOBJECTS)
+    $fuzzUserStart = [WinGuiHarness]::GetGuiResources($activeSession.Proc.Handle, [WinGuiHarness]::GR_USEROBJECTS)
+    $dpis = @(96, 120, 144, 192)
+    $reopenCount = 0
+    $seenActions = [System.Collections.Generic.HashSet[int]]::new()
+    $safeClickTargets = @('TabEasyTier', 'TabDirect', 'Login', 'DirToggle', 'DirResetBtn')
+
+    for ($i = 1; $i -le $FuzzActions; $i++) {
+        $proc = $activeSession.Proc
+        $hwnd = $activeSession.Hwnd
+        if ($proc.HasExited) {
+            throw "Panel exited unexpectedly before fuzz action $i (exit=0x$($proc.ExitCode.ToString('X8')))"
+        }
+        $action = & $nextRand 12
+        [void]$seenActions.Add($action)
+        switch ($action) {
+            0 {
+                $w = 420 + (& $nextRand 180)
+                $h = 330 + (& $nextRand 340)
+                [void][WinGuiHarness]::MoveWindow($hwnd, 60, 60, $w, $h, $true)
+            }
+            1 {
+                $d = $dpis[(& $nextRand $dpis.Length)]
+                [void][WinGuiHarness]::SendDpiChanged($hwnd, $d, 2000)
+            }
+            2 {
+                [void][WinGuiHarness]::SendThemeChanged($hwnd, 2000)
+            }
+            3 {
+                $tab = if ((& $nextRand 2) -eq 0) { 'TabDirect' } else { 'TabEasyTier' }
+                [void]$uia.Invoke($hwnd, $tab)
+            }
+            4 {
+                [void]$uia.Toggle($hwnd, 'Login')
+            }
+            5 {
+                [void]$uia.Toggle($hwnd, 'DirToggle')
+            }
+            6 {
+                $s = $uia.Snapshot($hwnd)
+                if ($s.ContainsKey('DirPortPill') -and $s['DirPortPill'].Enabled) {
+                    [void]$uia.Invoke($hwnd, 'DirPortPill')
+                    $pop = [WinGuiHarness]::FindWindowForPid($proc.Id, 'TailRemote.PortPopover')
+                    if ($pop -ne [IntPtr]::Zero) {
+                        [void][WinGuiHarness]::PostMessageW($pop, [WinGuiHarness]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+                    }
+                }
+            }
+            7 {
+                [void]$uia.Invoke($hwnd, 'DirResetBtn')
+            }
+            8 {
+                $s = $uia.Snapshot($hwnd)
+                $picked = $safeClickTargets[(& $nextRand $safeClickTargets.Length)]
+                if ($s.ContainsKey($picked) -and $s[$picked].Enabled) {
+                    $r = $s[$picked].Rect
+                    $pt = [WinGuiHarness+POINT]::new()
+                    $pt.X = [int](($r.Left + $r.Right) / 2)
+                    $pt.Y = [int](($r.Top + $r.Bottom) / 2)
+                    if ([WinGuiHarness]::ScreenToClient($hwnd, [ref]$pt)) {
+                        for ($k = 0; $k -lt 3; $k++) {
+                            [WinGuiHarness]::ClickClient($hwnd, $pt.X, $pt.Y)
+                        }
+                    }
+                } else {
+                    [WinGuiHarness]::ClickClient($hwnd, 240, 24)
+                }
+            }
+            9 {
+                $delta = if ((& $nextRand 2) -eq 0) { -120 } else { 120 }
+                [void][WinGuiHarness]::SendWheel($hwnd, $delta, 2000)
+            }
+            10 {
+                [void][WinGuiHarness]::PostMessageW($hwnd, [WinGuiHarness]::WM_KEYDOWN, [IntPtr][WinGuiHarness]::VK_TAB, [IntPtr]::Zero)
+            }
+            11 {
+                $server.Online = ((& $nextRand 5) -ne 0)
+                $server.PeerCount = & $nextRand 18
+                $server.FailPeers = ((& $nextRand 6) -eq 0)
+                $timerId = if ((& $nextRand 2) -eq 0) { 1 } else { 3 }
+                [void][WinGuiHarness]::PostMessageW($hwnd, [WinGuiHarness]::WM_TIMER, [IntPtr]$timerId, [IntPtr]::Zero)
+            }
+        }
+        if ($i -eq 75 -or $i -eq 150) {
+            Close-IsolatedPanel -Session $activeSession
+            $activeSession = Start-IsolatedPanel -Port $server.Port
+            Wait-Until -Label "L2 reopen $i UIA ready" -TimeoutMs 4000 -Condition {
+                return $uia.Snapshot($activeSession.Hwnd).ContainsKey('Login')
+            } | Out-Null
+            $fuzzGdiStart = [WinGuiHarness]::GetGuiResources($activeSession.Proc.Handle, [WinGuiHarness]::GR_GDIOBJECTS)
+            $fuzzUserStart = [WinGuiHarness]::GetGuiResources($activeSession.Proc.Handle, [WinGuiHarness]::GR_USEROBJECTS)
+            $reopenCount++
+        }
+        if (($i % 25) -eq 0) {
+            $pop = [WinGuiHarness]::FindWindowForPid($activeSession.Proc.Id, 'TailRemote.PortPopover')
+            if ($pop -ne [IntPtr]::Zero) {
+                [void][WinGuiHarness]::PostMessageW($pop, [WinGuiHarness]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+            }
+            if (-not [WinGuiHarness]::PingWindow($activeSession.Hwnd, 3000)) {
+                throw "Panel hung at fuzz action $i (Seed=$Seed)"
+            }
+        }
+    }
+
+    $pop = [WinGuiHarness]::FindWindowForPid($activeSession.Proc.Id, 'TailRemote.PortPopover')
+    if ($pop -ne [IntPtr]::Zero) {
+        [void][WinGuiHarness]::PostMessageW($pop, [WinGuiHarness]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+    }
+    if (-not [WinGuiHarness]::PingWindow($activeSession.Hwnd, 3000)) {
+        throw "Panel unresponsive after $FuzzActions fuzz actions"
+    }
+
+    $fuzzGdiEnd = [WinGuiHarness]::GetGuiResources($activeSession.Proc.Handle, [WinGuiHarness]::GR_GDIOBJECTS)
+    $fuzzUserEnd = [WinGuiHarness]::GetGuiResources($activeSession.Proc.Handle, [WinGuiHarness]::GR_USEROBJECTS)
+    if (([int]$fuzzGdiEnd - [int]$fuzzGdiStart) -gt 25 -or ([int]$fuzzUserEnd - [int]$fuzzUserStart) -gt 25) {
+        throw "Excessive GUI handle growth during fuzzing: GDI $fuzzGdiStart -> $fuzzGdiEnd, USER $fuzzUserStart -> $fuzzUserEnd"
+    }
+
+    if ($seenActions.Count -lt 10) {
+        throw "Fuzzer exercised only $($seenActions.Count) distinct action types; expected >= 10"
+    }
+
+    Close-IsolatedPanel -Session $activeSession
+    $activeSession = $null
+
+    $elapsed = $totalTimer.Elapsed.TotalSeconds
+    Write-Host ("[L2] PASS ({0} actions, {1} distinct types, {2} reopens, GDI {3}->{4}, USER {5}->{6}, total {7:F2}s)" -f `
+        $FuzzActions, $seenActions.Count, $reopenCount, $fuzzGdiStart, $fuzzGdiEnd, $fuzzUserStart, $fuzzUserEnd, $elapsed)
+
+    if ($elapsed -gt $MaxSeconds) {
+        throw ("Total execution time {0:F2}s exceeded {1}s budget" -f $elapsed, $MaxSeconds)
+    }
+    Write-Host ("ALL WINDOWS GUI SMOKE + FUZZ CHECKS PASSED in {0:F2}s (requests served: {1})" -f $elapsed, $server.RequestCount)
+} finally {
+    if ($activeSession -and $activeSession.Proc -and -not $activeSession.Proc.HasExited) {
+        try {
+            if ([WinGuiHarness]::IsWindow($activeSession.Hwnd)) {
+                [void][WinGuiHarness]::PostMessageW($activeSession.Hwnd, [WinGuiHarness]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+            }
+            if (-not $activeSession.Proc.WaitForExit(2000)) {
+                $activeSession.Proc.Kill()
+            }
+        } catch { }
+    }
+    if ($uia) { $uia.Dispose() }
+    if ($server) { $server.Dispose() }
+}

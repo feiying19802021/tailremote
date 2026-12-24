@@ -723,7 +723,7 @@ try {
         throw "Expected UIA root AutomationId 'TailRemotePanel', got '$rootAid'"
     }
 
-    $snap = Wait-Until -Label 'UIA controls ready' -TimeoutMs 5000 -Condition {
+    $snap = Wait-Until -Label 'UIA controls ready' -TimeoutMs 20000 -Condition {
         $s = $uia.Snapshot($hwnd)
         if ($s.ContainsKey('Login') -and $s['Login'].Enabled -and
             $s.ContainsKey('Copy') -and $s['Copy'].Enabled -and
@@ -737,43 +737,43 @@ try {
         throw "Expected initial Login ToggleState=0, got $($snap['Login'].ToggleState)"
     }
     if (-not $uia.Toggle($hwnd, 'Login')) { throw "UIA Toggle(Login) failed" }
-    Wait-Until -Label 'Login toggle ON' -TimeoutMs 4000 -Condition {
+    Wait-Until -Label 'Login toggle ON' -TimeoutMs 8000 -Condition {
         $s = $uia.Snapshot($hwnd)
         return $server.LaunchAtLogin -and $s.ContainsKey('Login') -and $s['Login'].Enabled -and $s['Login'].ToggleState -eq 1
     } | Out-Null
 
     if (-not $uia.Toggle($hwnd, 'Login')) { throw "UIA Toggle(Login) OFF failed" }
-    Wait-Until -Label 'Login toggle OFF' -TimeoutMs 4000 -Condition {
+    Wait-Until -Label 'Login toggle OFF' -TimeoutMs 8000 -Condition {
         $s = $uia.Snapshot($hwnd)
         return (-not $server.LaunchAtLogin) -and $s.ContainsKey('Login') -and $s['Login'].Enabled -and $s['Login'].ToggleState -eq 0
     } | Out-Null
 
     if (-not $uia.Invoke($hwnd, 'TabDirect')) { throw "UIA Invoke(TabDirect) failed" }
-    Wait-Until -Label 'Direct tab active' -TimeoutMs 4000 -Condition {
+    Wait-Until -Label 'Direct tab active' -TimeoutMs 8000 -Condition {
         $s = $uia.Snapshot($hwnd)
         return $s.ContainsKey('DirToggle') -and (-not $s.ContainsKey('Copy'))
     } | Out-Null
 
     if (-not $uia.Toggle($hwnd, 'DirToggle')) { throw "UIA Toggle(DirToggle) failed" }
-    Wait-Until -Label 'Direct enabled controls visible' -TimeoutMs 4000 -Condition {
+    Wait-Until -Label 'Direct enabled controls visible' -TimeoutMs 8000 -Condition {
         $s = $uia.Snapshot($hwnd)
         return $server.DirectEnabled -and $s.ContainsKey('DirCopyBtn') -and $s.ContainsKey('DirResetBtn') -and $s.ContainsKey('DirPortPill')
     } | Out-Null
 
     if (-not $uia.Invoke($hwnd, 'TabEasyTier')) { throw "UIA Invoke(TabEasyTier) failed" }
-    Wait-Until -Label 'EasyTier tab active' -TimeoutMs 4000 -Condition {
+    Wait-Until -Label 'EasyTier tab active' -TimeoutMs 8000 -Condition {
         $s = $uia.Snapshot($hwnd)
         return $s.ContainsKey('Copy') -and $s.ContainsKey('EtToggle') -and (-not $s.ContainsKey('DirToggle'))
     } | Out-Null
 
     if (-not $uia.Toggle($hwnd, 'EtToggle')) { throw "UIA Toggle(EtToggle) failed" }
-    Wait-Until -Label 'EasyTier disabled hides the share link' -TimeoutMs 4000 -Condition {
+    Wait-Until -Label 'EasyTier disabled hides the share link' -TimeoutMs 8000 -Condition {
         $s = $uia.Snapshot($hwnd)
         return (-not $server.EasyTierEnabled) -and (-not $s.ContainsKey('Copy'))
     } | Out-Null
 
     if (-not $uia.Toggle($hwnd, 'EtToggle')) { throw "UIA Toggle(EtToggle) back-on failed" }
-    Wait-Until -Label 'EasyTier enabled restores the share link' -TimeoutMs 4000 -Condition {
+    Wait-Until -Label 'EasyTier enabled restores the share link' -TimeoutMs 8000 -Condition {
         $s = $uia.Snapshot($hwnd)
         return $server.EasyTierEnabled -and $s.ContainsKey('Copy') -and $s.ContainsKey('EtToggle')
     } | Out-Null

@@ -421,6 +421,7 @@ public sealed class MockHostServer : IDisposable {
     public int RequestCount { get; private set; }
     public bool Online { get; set; }
     public bool EasyTierEnabled { get; set; }
+    public int EasyTierConfigCount { get; set; }
     public bool FailPeers { get; set; }
     public int PeerCount { get; set; }
 
@@ -564,6 +565,7 @@ public sealed class MockHostServer : IDisposable {
                             else if (body.Contains("\"launchAtLogin\":false")) LaunchAtLogin = false;
                             json = "{}";
                         } else if (path == "/api/easytier/config") {
+                            EasyTierConfigCount++;
                             if (body.Contains("\"enabled\":true")) EasyTierEnabled = true;
                             else if (body.Contains("\"enabled\":false")) EasyTierEnabled = false;
                             if (body.Contains("\"rotateToken\":true")) RotateCount++;
@@ -780,7 +782,7 @@ try {
             return (-not $server.EasyTierEnabled) -and (-not $s.ContainsKey('Copy'))
         } | Out-Null
     } catch {
-        Write-Output ("[debug] et-off: serverEasyTierEnabled=" + $server.EasyTierEnabled + " keys=" + (($uia.Snapshot($hwnd)).Keys -join ','))
+        Write-Output ("[debug] et-off: serverEasyTierEnabled=" + $server.EasyTierEnabled + " cfgReqs=" + $server.EasyTierConfigCount + " keys=" + (($uia.Snapshot($hwnd)).Keys -join ','))
         throw
     }
 

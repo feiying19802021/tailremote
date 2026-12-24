@@ -774,10 +774,15 @@ try {
     } | Out-Null
 
     if (-not $uia.Toggle($hwnd, 'EtToggle')) { throw "UIA Toggle(EtToggle) failed" }
-    Wait-Until -Label 'EasyTier disabled hides the share link' -TimeoutMs 8000 -Condition {
-        $s = $uia.Snapshot($hwnd)
-        return (-not $server.EasyTierEnabled) -and (-not $s.ContainsKey('Copy'))
-    } | Out-Null
+    try {
+        Wait-Until -Label 'EasyTier disabled hides the share link' -TimeoutMs 8000 -Condition {
+            $s = $uia.Snapshot($hwnd)
+            return (-not $server.EasyTierEnabled) -and (-not $s.ContainsKey('Copy'))
+        } | Out-Null
+    } catch {
+        Write-Output ("[debug] et-off: serverEasyTierEnabled=" + $server.EasyTierEnabled + " keys=" + (($uia.Snapshot($hwnd)).Keys -join ','))
+        throw
+    }
 
     if (-not $uia.Toggle($hwnd, 'EtToggle')) { throw "UIA Toggle(EtToggle) back-on failed" }
     Wait-Until -Label 'EasyTier enabled restores the share link' -TimeoutMs 8000 -Condition {

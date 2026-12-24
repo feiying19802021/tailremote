@@ -775,7 +775,12 @@ try {
         return $s.ContainsKey('Copy') -and $s.ContainsKey('EtToggle') -and (-not $s.ContainsKey('DirToggle'))
     } | Out-Null
 
-    if (-not $uia.Toggle($hwnd, 'EtToggle')) { throw "UIA Toggle(EtToggle) failed" }
+    $preS = $uia.Snapshot($hwnd)
+    Write-Output ("[debug] pre-toggle: etEnabled=" + $preS['EtToggle'].Enabled + " etState=" + $preS['EtToggle'].ToggleState + " copy=" + $preS.ContainsKey('Copy'))
+    $toggleOk = $uia.Toggle($hwnd, 'EtToggle')
+    $postS = $uia.Snapshot($hwnd)
+    Write-Output ("[debug] post-toggle: ok=" + $toggleOk + " etState=" + $postS['EtToggle'].ToggleState + " cfgReqs=" + $server.EasyTierConfigCount)
+    if (-not $toggleOk) { throw "UIA Toggle(EtToggle) failed" }
     try {
         Wait-Until -Label 'EasyTier disabled hides the share link' -TimeoutMs 8000 -Condition {
             $s = $uia.Snapshot($hwnd)

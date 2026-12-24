@@ -500,6 +500,7 @@ public sealed class MockHostServer : IDisposable {
                     have += n;
                 }
                 string body = Encoding.UTF8.GetString(bodyBytes, 0, have);
+                System.IO.File.AppendAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "tr-smoke-req.log"), path + "|" + body + "\n");
 
                 int code = 200;
                 string extraHeaders = string.Empty;
@@ -565,7 +566,6 @@ public sealed class MockHostServer : IDisposable {
                             else if (body.Contains("\"launchAtLogin\":false")) LaunchAtLogin = false;
                             json = "{}";
                         } else if (path == "/api/easytier/config") {
-                            System.IO.File.AppendAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "tr-smoke-req.log"), path + "|" + body + "\n");
                             EasyTierConfigCount++;
                             if (body.Contains("\"enabled\":true")) EasyTierEnabled = true;
                             else if (body.Contains("\"enabled\":false")) EasyTierEnabled = false;

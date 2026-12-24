@@ -782,7 +782,8 @@ try {
             return (-not $server.EasyTierEnabled) -and (-not $s.ContainsKey('Copy'))
         } | Out-Null
     } catch {
-        Write-Output ("[debug] et-off: serverEasyTierEnabled=" + $server.EasyTierEnabled + " cfgReqs=" + $server.EasyTierConfigCount + " keys=" + (($uia.Snapshot($hwnd)).Keys -join ','))
+        $dbgS = $uia.Snapshot($hwnd)
+        Write-Output ("[debug] et-off: serverEasyTierEnabled=" + $server.EasyTierEnabled + " cfgReqs=" + $server.EasyTierConfigCount + " etToggleEnabled=" + $(if ($dbgS.ContainsKey('EtToggle')) { $dbgS['EtToggle'].Enabled } else { 'absent' }) + " etToggleState=" + $(if ($dbgS.ContainsKey('EtToggle')) { $dbgS['EtToggle'].ToggleState } else { -1 }) + " keys=" + ($dbgS.Keys -join ','))
         throw
     }
 

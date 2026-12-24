@@ -780,6 +780,9 @@ try {
     $preS = $uia.Snapshot($hwnd)
     Write-Output ("[debug] pre-toggle: etEnabled=" + $preS['EtToggle'].Enabled + " etState=" + $preS['EtToggle'].ToggleState + " copy=" + $preS.ContainsKey('Copy'))
     $toggleOk = $uia.Toggle($hwnd, 'EtToggle')
+    Start-Sleep -Milliseconds 700
+    Write-Output ("[debug] netstat:" + ((netstat -ano | Select-String (":" + $server.Port + " ")) -join ' ## '))
+    Write-Output ("[debug] procs:" + ((Get-Process TailRemote -ErrorAction SilentlyContinue | ForEach-Object { $_.Id.ToString() + ':' + $_.MainWindowHandle }) -join ','))
     $postS = $uia.Snapshot($hwnd)
     Write-Output ("[debug] post-toggle: ok=" + $toggleOk + " etState=" + $postS['EtToggle'].ToggleState + " cfgReqs=" + $server.EasyTierConfigCount)
     if (-not $toggleOk) { throw "UIA Toggle(EtToggle) failed" }

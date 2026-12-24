@@ -216,12 +216,26 @@ inline std::optional<std::wstring> updateDirect(const std::string &payload) {
         return wide(err.empty() ? "host request failed" : err);
     return std::nullopt;
 }
+inline void dbgLogEt(const std::string &line) {
+    wchar_t dir[MAX_PATH];
+    GetTempPathW(MAX_PATH, dir);
+    wchar_t full[MAX_PATH * 2];
+    swprintf(full, MAX_PATH * 2, L"%str-smoke-req.log", dir);
+    FILE *f = nullptr;
+    if (_wfopen_s(&f, full, L"a, ccs=UTF-8") == 0 && f) {
+        fwprintf(f, L"ETLOG|%ls|\n", tv::i18n::toWide(line).c_str());
+        fclose(f);
+    }
+}
 inline std::optional<std::wstring> updateEasyTier(const std::string &payload) {
     auto conn = tv::http::connectDirect(L"127.0.0.1", apiPort(), 2000, 2000, 3000, 8000);
-    if (!conn) return L"Host unavailable";
+    if (!conn) { dbgLogEt("conn-fail port=" + std::to_string(apiPort()) + " body=" + payload); return L"Host unavailable"; }
     std::string err;
-    if (!request(conn, L"/api/easytier/config", payload, &err))
+    if (!request(conn, L"/api/easytier/config", payload, &err)) {
+        dbgLogEt("req-fail err=" + (err.empty() ? std::string("host request failed") : err) + " body=" + payload);
         return wide(err.empty() ? "host request failed" : err);
+    }
+    dbgLogEt("req-ok body=" + payload);
     return std::nullopt;
 }
 inline std::optional<tv::JsonDoc> fetchHostUpdateState() {

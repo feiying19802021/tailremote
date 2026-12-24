@@ -1,4 +1,3 @@
-extern int gDbgPumpRuns, gDbgSendAttempts, gDbgStepDone;
 #include "PanelState.h"
 #include "WinFs.h"
 

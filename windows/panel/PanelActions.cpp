@@ -1,6 +1,8 @@
 #include "BrowserSelect.h"
 #include "PanelState.h"
 #include "WinFs.h"
+int gDbgPumpRuns = 0, gDbgSendAttempts = 0, gDbgStepDone = 0;
+
 
 namespace panel_ui {
 namespace {
@@ -355,7 +357,6 @@ void pumpEasyTierToggleQueue() {
     }).detach();
 }
 
-int gDbgPumpRuns = 0, gDbgSendAttempts = 0, gDbgStepDone = 0;
 void toggleEasyTierOptimistic(bool next) {
     model.easyTierEnabled = next;
     model.easyTierError.clear();

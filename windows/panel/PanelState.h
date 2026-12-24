@@ -34,6 +34,7 @@ extern int directAddrIndex;
 extern bool directToggleInFlight;
 extern std::optional<bool> desiredDirectEnabled;
 extern bool etToggleInFlight;
+extern int gDbgPumpRuns, gDbgSendAttempts, gDbgStepDone;
 extern std::optional<bool> desiredEtEnabled;
 extern float easyTierToggleAnim;
 extern float currentCardH, targetCardH;

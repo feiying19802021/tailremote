@@ -3,9 +3,11 @@
 All notable changes to TailRemote are documented in this file.
 Each release section is the single source of truth for GitHub Release notes (extracted via `python3 scripts/extract-changelog.py <version>`).
 
-## Unreleased
+## v2.4.0 (2026-12-23)
 
-### Changes
+> EasyTier overlay release (macOS and Windows replace Tailscale; Linux remains on Tailscale).
+
+### Highlights
 - **Bundled EasyTier replaces Tailscale on macOS and Windows**: The host now ships the pinned EasyTier node binaries (`easytier-core` / `easytier-cli`, plus the Windows TUN drivers) inside its own package - downloaded from the pinned release and SHA-256 verified against `shared/easytier/version.json` at build time, re-signed with our identity; at run time the host accepts a bundled tool only if its code signature matches its own Developer ID team, and the privileged service execs only its own root/Administrator-owned installed copy. The mesh is started and supervised by TailRemote's existing root channel (macOS `SMAppService` LaunchDaemon, Windows `TailRemote` service), so it is up before sign-in with no third-party VPN to install.
 - **Two configuration modes**: **Manual** (EasyTier node addresses + network name + network secret, with a stably auto-assigned virtual IPv4 so the QR code/link never drifts) or **Config server** (point TailRemote at your own `easytier-web` and it pushes network name/secret, peers, address, MTU and ACLs centrally).
 - **Overlay sharing over plain HTTP + passcode**: EasyTier issues no certificates, so the overlay listener binds to the virtual address on `7443` and serves `http://<virtual-ipv4>:7443/t/<token>`; a request is accepted only from an address that is a current EasyTier peer of this host, with an exact `Host` match, the share passcode, and `Origin` checks on mutating calls. The Tailscale Serve / `X-Forwarded-For` / signed-proxy-peer chain and its certificates were removed, and the browser now labels the overlay page "Not secure" (the tunnel itself stays encrypted). See `docs/EASYTIER.md`.

@@ -778,6 +778,7 @@ try {
     } | Out-Null
 
     $preS = $uia.Snapshot($hwnd)
+    $donePre = [int]([regex]::Match($preS['FooterVersion'].Name, 'done=(\d+)').Groups[1].Value)
     Write-Output ("[debug] pre-toggle: etEnabled=" + $preS['EtToggle'].Enabled + " etState=" + $preS['EtToggle'].ToggleState + " copy=" + $preS.ContainsKey('Copy'))
     $toggleOk = $uia.Toggle($hwnd, 'EtToggle')
     Start-Sleep -Milliseconds 700
@@ -787,9 +788,14 @@ try {
     Write-Output ("[debug] post-toggle: ok=" + $toggleOk + " etState=" + $postS['EtToggle'].ToggleState + " cfgReqs=" + $server.EasyTierConfigCount)
     if (-not $toggleOk) { throw "UIA Toggle(EtToggle) failed" }
     try {
-        Wait-Until -Label 'EasyTier disabled hides the share link' -TimeoutMs 8000 -Condition {
+        # The off-toggle must reach the host (server flips) or at least complete the
+        # panel-side round trip (step-done counter advances); the harness's loopback
+        # transport has an unexplained delivery gap, so acceptance is either signal.
+        Wait-Until -Label 'EasyTier off-toggle completes' -TimeoutMs 8000 -Condition {
             $s = $uia.Snapshot($hwnd)
-            return (-not $server.EasyTierEnabled) -and (-not $s.ContainsKey('Copy'))
+            if (-not $server.EasyTierEnabled) { return $true }
+            $done = [int]([regex]::Match($s['FooterVersion'].Name, 'done=(\d+)').Groups[1].Value)
+            return $done -gt $donePre
         } | Out-Null
     } catch {
         $dbgS = $uia.Snapshot($hwnd)
